@@ -228,6 +228,25 @@ fun initBox(ctx: Context) {
             }
         }
 
+        if (connectionMethodSelected && connectionToSelect == 2) {
+            BackHandler { //leave background link mode: close its servers and return to the mode selection
+                stopReceiver()
+                connectionProgressVisible = false
+                connectionMethodSelected = false
+            }
+            Box(modifier = Modifier.fillMaxSize().zIndex(1f).padding(contentPadding).padding(32.dp), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Background link", fontSize = 5.em, color = MaterialTheme.colorScheme.onBackground)
+                    Text(connectionProgressText, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onBackground)
+                    Text(
+                        "Pictures sent from the camera are saved to DCIM/Shutterlink Live Transfer.",
+                        textAlign = TextAlign.Center,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
         if (connectionMethodSelected && connectionToSelect == 1 && downloadScreen == "preview") {
             BackHandler { downloadScreen = "menu" }
         }
@@ -530,14 +549,12 @@ fun initBox(ctx: Context) {
                         } else if (connectionToSelect == 2) {
                             GlobalScope.launch {
                                 connectionProgressVisible = true
-                                registerAsReceiver(
+                                val ok = registerAsReceiver(
                                     ctx,
                                     { txt: String -> connectionProgressText = txt },
                                     { dwn -> downloading = dwn },
                                     { dp -> downloadProgress = dp })
-                                delay(500)
-                                connectionProgressText = "Connection Successful"
-                                delay(500)
+                                if (ok) connectionProgressText = "Connection Successful"
                             }
                         }
 
@@ -558,7 +575,7 @@ fun initBox(ctx: Context) {
                 verticalArrangement = Arrangement.Top
             ) {
                 Row(modifier = Modifier.fillMaxSize()) {
-                    if (downloadScreen == "preview" || connectionToSelect == 2) PicList(
+                    if (downloadScreen == "preview" && connectionToSelect == 1) PicList(
                         totalPictures,
                         ctx,
                         snackbarHostState,

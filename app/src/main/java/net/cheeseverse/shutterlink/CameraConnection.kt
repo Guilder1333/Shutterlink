@@ -7,7 +7,9 @@ import android.os.Environment
 import android.provider.MediaStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
@@ -235,7 +237,7 @@ suspend fun downloadHQImage(path: String, ctx: Context, downloadDialogVisible: (
 }
 
 suspend fun constantlyAdvertiseSSDP(socket: MulticastSocket) {
-    while(picReceiverConnectionStage < 4) {
+    while(picReceiverConnectionStage < 4 && !socket.isClosed) {
         try { //the send fails while the phone is off the camera's network; keep trying instead of crashing
             val bytes = ("M-SEARCH * HTTP/1.1\r\n" +
                     "HOST: 239.255.255.250:1900\r\n" +
@@ -307,6 +309,7 @@ suspend fun constantlyAdvertiseSSDP(socket: MulticastSocket) {
                         "\r\n", socket
             )
         } catch (e: java.io.IOException) {
+            if (socket.isClosed) break
             println("SSDP send failed, will retry: $e")
         }
         delay(4000)
@@ -325,7 +328,21 @@ suspend fun ackDiscoveryPackets() {
     var gotRequest = false
     var senderPort = -1
     val listenSocket = MulticastSocket(1900)
-    listenSocket.joinGroup(InetAddress.getByName("239.255.255.250"))
+    trackReceiverSocket(listenSocket)
+    val group = InetAddress.getByName("239.255.255.250")
+    // Send and receive on the Wi-Fi interface. The camera's network has no internet, so Android keeps
+    // mobile data as the default route and an unbound multicast socket sends over that instead.
+    if (deviceIPAddress.isEmpty()) getIPAddress()
+    val wifiInterface = Collections.list(NetworkInterface.getNetworkInterfaces())
+        .firstOrNull { ni -> ni.inetAddresses.toList().any { it.hostAddress == deviceIPAddress } }
+    if (wifiInterface != null) {
+        listenSocket.networkInterface = wifiInterface
+        listenSocket.joinGroup(java.net.InetSocketAddress(group, 1900), wifiInterface)
+        println("SSDP bound to ${wifiInterface.name} ($deviceIPAddress)")
+    } else {
+        listenSocket.joinGroup(group)
+        println("SSDP: no interface found for $deviceIPAddress, using the default route")
+    }
 
     GlobalScope.launch { constantlyAdvertiseSSDP(listenSocket) }
 
@@ -335,6 +352,7 @@ suspend fun ackDiscoveryPackets() {
         try {
             listenSocket.receive(receivedPacket)
         } catch (e: java.io.IOException) {
+            if (listenSocket.isClosed) return //closed by stopReceiver()
             println("SSDP receive failed, will retry: $e")
             delay(1000)
             continue
@@ -343,6 +361,7 @@ suspend fun ackDiscoveryPackets() {
             continue
         }
         val gotText = receivedPacket.data.toString(Charsets.UTF_8)
+        println("SSDP packet from ${receivedPacket.address.hostAddress}:${receivedPacket.port}: " + gotText.lineSequence().filter { it.isNotBlank() && !it.startsWith("\u0000") }.take(6).joinToString(" | "))
 //        if(gotText.startsWith("M-SEARCH")) {
 //            senderPort = receivedPacket.port
 ////            gotRequest = true;
@@ -364,7 +383,7 @@ suspend fun ackDiscoveryPackets() {
             cameraIPAddress = receivedPacket.address.hostAddress!!
         }
     }
-    listenSocket.leaveGroup(InetAddress.getByName("239.255.255.250"))
+    runCatching { if (wifiInterface != null) listenSocket.leaveGroup(java.net.InetSocketAddress(group, 1900), wifiInterface) else listenSocket.leaveGroup(group) }
 }
 
 fun getContentLengthFromStream(ins: InputStream): Int {
@@ -377,20 +396,73 @@ fun getContentLengthFromStream(ins: InputStream): Int {
     return buf.dropLast(2).toByteArray().decodeToString().toInt(16)
 }
 
+// --- Background-link receiver lifecycle -------------------------------------------------
+// The servers live in GlobalScope, so they outlive the Activity (rotation recreates it). They are
+// tracked here so that pressing Connect again, or leaving the mode, closes the old ones first
+// instead of failing with "Address already in use".
+private val receiverLock = Any()
+private var receiverSockets = ArrayList<java.io.Closeable>()
+@Volatile private var receiverGeneration = 0
+
+private fun trackReceiverSocket(socket: java.io.Closeable) = synchronized(receiverLock) { receiverSockets.add(socket) }
+
+private fun openReceiverServer(port: Int): ServerSocket {
+    val ss = ServerSocket()
+    ss.reuseAddress = true
+    ss.bind(java.net.InetSocketAddress(port))
+    trackReceiverSocket(ss)
+    return ss
+}
+
+private var multicastLock: android.net.wifi.WifiManager.MulticastLock? = null
+
+/** Android drops incoming multicast (the camera's SSDP search) on Wi-Fi unless a lock is held. */
+private fun acquireMulticastLock(ctx: Context) = synchronized(receiverLock) {
+    if (multicastLock?.isHeld == true) return@synchronized
+    val wifi = ctx.applicationContext.getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager
+    multicastLock = wifi.createMulticastLock("shutterlink-ssdp").also { it.setReferenceCounted(false); it.acquire() }
+}
+
+/** Closes the receiver's sockets (which ends their loops) and forgets the connection stage. */
+fun stopReceiver() {
+    synchronized(receiverLock) {
+        receiverGeneration++
+        receiverSockets.forEach { runCatching { it.close() } }
+        receiverSockets.clear()
+        runCatching { multicastLock?.takeIf { it.isHeld }?.release() }
+    }
+    picReceiverConnectionStage = 0
+}
+
 suspend fun imageServer(ctx: Context, downloading: (Boolean) -> Unit, downloadProgress: (Float) -> Unit) {
-    val ss = ServerSocket(49153)
-    while(true) {
-        val socket = ss.accept()
+    val ss = openReceiverServer(49153)
+    while(currentCoroutineContext().isActive) {
+        val socket = try { ss.accept() } catch (e: java.io.IOException) { break } //closed by stopReceiver()
         if(socket.inetAddress.hostAddress != cameraIPAddress || !socket.inetAddress.isSiteLocalAddress) {
             socket.close()
             continue
         }
+        try {
+            socket.soTimeout = 30000
+            handleImageUpload(ctx, socket, downloading)
+        } catch (e: Exception) {
+            println("Image upload failed: $e")
+        } finally {
+            downloading(false)
+            runCatching { socket.close() }
+        }
+    }
+}
+
+private fun handleImageUpload(ctx: Context, socket: java.net.Socket, downloading: (Boolean) -> Unit) {
         downloading(true)
         val out = socket.getOutputStream()
         val input = socket.getInputStream()
         var s = ""
         while (!s.endsWith("\r\n\r\n")) {
-            s += input.read().toChar()
+            val c = input.read()
+            if (c < 0) throw java.io.EOFException("camera closed the connection")
+            s += c.toChar()
         }
         println("Processing incoming image: \n$s")
         out.write(
@@ -429,14 +501,24 @@ suspend fun imageServer(ctx: Context, downloading: (Boolean) -> Unit, downloadPr
                     "Content-Length: 0\r\n\r\n").toByteArray(Charsets.UTF_8)
         )
         out.flush()
-        downloading(false)
-    }
 }
 
 suspend fun listenForControlRequests(ctx: Context) {
-    val ss = ServerSocket(49152)
-    while(true) {
-        val socket = ss.accept()
+    val ss = openReceiverServer(49152)
+    while(currentCoroutineContext().isActive) {
+        val socket = try { ss.accept() } catch (e: java.io.IOException) { break } //closed by stopReceiver()
+        try {
+            socket.soTimeout = 15000
+            handleControlRequest(socket)
+        } catch (e: Exception) {
+            println("Control request failed: $e")
+        } finally {
+            runCatching { socket.close() }
+        }
+    }
+}
+
+private fun handleControlRequest(socket: java.net.Socket) {
         if(cameraIPAddress == "") {
             cameraIPAddress = socket.inetAddress.hostAddress!!
         }
@@ -444,7 +526,7 @@ suspend fun listenForControlRequests(ctx: Context) {
         var s = "empty"
         val streamReader = BufferedReader(InputStreamReader(socket.getInputStream()))
         while(s != "") {
-            s = streamReader.readLine()
+            s = streamReader.readLine() ?: break
             request += s + "\n"
         }
         println("Server got request from ${socket.inetAddress.hostAddress}: $request")
@@ -514,7 +596,7 @@ suspend fun listenForControlRequests(ctx: Context) {
             } else if (intent == "CreateObject\"") {
                 s = "empty"
                 while(s != "</s:Envelope>") { //this part looks better if you don't look at it....
-                    s = streamReader.readLine()
+                    s = streamReader.readLine() ?: break
                     request += s + "\n"
                 }
                 var imageName = Regex("&lt;dc:title&gt;\\w+&lt;/dc:title&gt;").find(request)!!.value
@@ -544,14 +626,14 @@ suspend fun listenForControlRequests(ctx: Context) {
 
 
         }
-        socket.close()
-    }
 }
 
-fun getIPAddress() {
+/** Finds this phone's address on the local network; false if there is none (not on Wi-Fi). */
+fun getIPAddress(): Boolean {
     var addresses = List<InetAddress>(0) {InetAddress.getByName("127.0.0.1")}
     Collections.list(NetworkInterface.getNetworkInterfaces()).filter { net -> !net.isPointToPoint() }.forEach{it -> addresses += it.inetAddresses.toList().filter {add->add.isSiteLocalAddress} }
     addresses.forEach { it->println(it) }
+    if(addresses.isEmpty()) return false
     if(addresses.size > 1) { //Can happen if the user has just transitioned to the camera wifi, or if they somehow have more than one [non-P2P] network connection (like with an ethernet dongle or something)
         if(addresses.filter {add->add.hostAddress.startsWith("192.168.54.")}.size > 0) { //both cameras I have use this subnet for their hotspot, so I'm hopeful that it's consistent.
             deviceIPAddress = addresses.filter {add->add.hostAddress.startsWith("192.168.54")}[0].hostAddress!!
@@ -561,27 +643,41 @@ fun getIPAddress() {
     } else {
         deviceIPAddress = addresses[0].hostAddress!!
     }
-
+    return true
 }
 
-suspend fun registerAsReceiver(ctx: Context, progressText:(String) -> Unit, downloading: (Boolean) -> Unit, downloadProgress: (Float) -> Unit) {
+/** Starts the background-link servers and pairs with the camera. Returns false if it could not. */
+suspend fun registerAsReceiver(ctx: Context, progressText:(String) -> Unit, downloading: (Boolean) -> Unit, downloadProgress: (Float) -> Unit): Boolean {
+    stopReceiver() //close servers left over from an earlier attempt (Connect pressed twice, rotation)
+    val generation = receiverGeneration
+    acquireMulticastLock(ctx)
     progressText("Detecting Device IP Address")
-    getIPAddress()
+    if (!getIPAddress()) {
+        progressText("No Wi-Fi connection found. Join the camera's Wi-Fi network first.")
+        return false
+    }
     progressText("Searching for Camera")
     GlobalScope.launch { listenForControlRequests(ctx) }
-    GlobalScope.launch{ imageServer(ctx, downloading, downloadProgress)}
+    GlobalScope.launch { imageServer(ctx, downloading, downloadProgress) }
     GlobalScope.launch { ackDiscoveryPackets() }
-    while(cameraIPAddress == "") {}
+    while(cameraIPAddress == "") {
+        if (generation != receiverGeneration) return false //the user left the mode meanwhile
+        delay(100)
+    }
     progressText("Attempting to pair, check camera")
     try {
-        var url = URL("http://$cameraIPAddress:80/cam.cgi?mode=accctrl&type=req_acc&value=0&value2=Shutterlink")
-        var con = url.openConnection() as HttpURLConnection
-        delay(125);
-        println("Sent Pairing Request to Camera: " + con.responseMessage)
-        con.disconnect();
+        withContext(Dispatchers.IO) {
+            val con = URL("http://$cameraIPAddress:80/cam.cgi?mode=accctrl&type=req_acc&value=0&value2=Shutterlink").openConnection() as HttpURLConnection
+            con.connectTimeout = CAMERA_TIMEOUT_MS
+            con.readTimeout = CAMERA_TIMEOUT_MS
+            delay(125);
+            println("Sent Pairing Request to Camera: " + con.responseMessage)
+            con.disconnect();
+        }
     } catch(e: Exception) {
         println("Failed to send control request: \n$e")
     }
+    return generation == receiverGeneration
 }
 
 fun captureImage() {
