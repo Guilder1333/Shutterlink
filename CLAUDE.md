@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-Shutterlink is an Android app (Kotlin + Jetpack Compose) that talks to Panasonic Lumix cameras over Wi‑Fi, replacing the official Image App for older models. Developed against the G85 and GM1; other models are untested. Single module `:app`, package `net.cheeseverse.shutterlink`, minSdk 33 / target+compile SDK 35. User-facing setup steps (camera menu flow) are in `getting_started.md`; known bugs are listed in `Readme.md`.
+Shutterlink is an Android app (Kotlin + Jetpack Compose) that talks to Panasonic Lumix cameras over Wi‑Fi, replacing the official Image App for older models. Developed against the G85 and GM1; the DC-FZ85 (reports modelname `DC9602`) has also been seen working for downloads. Other models are untested. Single module `:app`, package `net.cheeseverse.shutterlink`, minSdk 33 / target+compile SDK 35. User-facing setup steps (camera menu flow) are in `getting_started.md`; known bugs are listed in `Readme.md`.
 
 ## Build & test
 
@@ -36,7 +36,7 @@ There are two connection modes, chosen in the startup dialog:
 1. **Download images from camera (phone is the client).**
    - SSDP discovery (`ackDiscoveryPackets` + `constantlyAdvertiseSSDP`, multicast `239.255.255.250:1900`) finds the camera's IP.
    - `getCameraIntoPlaybackMode` calls the camera's HTTP control API on port 80: `cam.cgi?mode=accctrl…` (pair), `getsetting&type=pa`, then `camcmd&value=playmode`. `doKeepAlive` polls `getstate` every 500 ms and parses `<cammode>`.
-   - Listing uses UPnP ContentDirectory SOAP `Browse` on `:60606/Server0/CDS_control`, paged by `imagesPerRequest` (21) and indexed from the newest image backwards.
+   - Listing uses UPnP ContentDirectory SOAP `Browse` on `:60606/Server0/CDS_control`, paged by `imagesPerRequest` (21) and indexed from the newest image backwards. The FZ85's `Browse` response has no `dc:date`, so for date-based batch downloads the recording date is read from the `X-REC_DATE_TIME` header of a `HEAD` request for the `DT*` thumbnail (`fetchPictureDate`).
    - Media is served on port 50001 under a filename-prefix convention. `DT*` is the grid thumbnail, `DL*` the larger preview (long-press), and `DO*` the original (tap). Videos are fetched by retrying the `DO` name with `.mp4` after a 404 on `.JPG`.
    - Thumbnails are cached in `cacheDir`, which is wiped in `onStop`. Full downloads go to MediaStore under `DCIM/Shutterlink`.
    - Volume keys trigger `captureImage()` (switches to `recmode` if needed, then `camcmd&value=capture`) once `cameraMode` is non-empty.

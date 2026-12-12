@@ -642,6 +642,25 @@ private fun browsePictures(startingIndex: Int, count: Int): List<CameraPicture> 
 }
 
 /**
+ * The camera's Browse response carries no dates (seen on the DC-FZ85, which reports modelname DC9602), but it sends the
+ * recording time in an X-REC_DATE_TIME header when a thumbnail is requested. A HEAD request is enough.
+ * Returns null if the header is missing or not a real date (videos / unset clocks report 0000-00-00).
+ */
+private fun fetchPictureDate(thumbName: String): LocalDate? {
+    val con = URL("http://$cameraIPAddress:50001/$thumbName").openConnection() as HttpURLConnection
+    con.connectTimeout = CAMERA_TIMEOUT_MS
+    con.readTimeout = CAMERA_TIMEOUT_MS
+    try {
+        con.requestMethod = "HEAD"
+        val header = con.getHeaderField("X-REC_DATE_TIME") ?: return null
+        return Regex("^(\\d{4}-\\d{2}-\\d{2})").find(header)?.groupValues?.get(1)
+            ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+    } finally {
+        con.disconnect()
+    }
+}
+
+/**
  * Lists the pictures taken on or after [cutoff], newest first. Pages are read from the newest
  * picture backwards and reading stops at the first picture older than the cutoff.
  */
@@ -654,9 +673,9 @@ suspend fun listPicturesSince(cutoff: LocalDate): List<CameraPicture> = withCont
         if (count <= 0) break
         val items = browsePictures(numPicsOnCamera - first - count, count).reversed()
         for (item in items) {
-            val date = item.date ?: throw IllegalStateException("The camera did not report picture dates")
-            if (date < cutoff) return@withContext result
-            result.add(item)
+            val date = item.date ?: fetchPictureDate(item.thumbName)
+            if (date != null && date < cutoff) return@withContext result
+            result.add(if (date != null) item.copy(date = date) else item) //undated items are kept rather than lost
         }
         page++
         delay(THUMBNAIL_PAUSE_MS)
