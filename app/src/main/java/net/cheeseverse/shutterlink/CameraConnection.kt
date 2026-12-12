@@ -684,6 +684,60 @@ suspend fun listPicturesSince(cutoff: LocalDate): List<CameraPicture> = withCont
 }
 
 /**
+ * Smallest index in [from, count] whose picture was taken on or after [target], or [count] if none.
+ * Relies on the camera listing pictures in shooting order. [dateAt] returns null for pictures
+ * without a usable date (videos, unset clock); up to [UNDATED_SCAN_LIMIT] of them are skipped
+ * over when probing.
+ */
+internal fun firstIndexOnOrAfter(count: Int, target: LocalDate, from: Int = 0, dateAt: (Int) -> LocalDate?): Int {
+    var lo = from
+    var hi = count
+    while (lo < hi) {
+        val mid = (lo + hi) / 2
+        var j = mid
+        var d: LocalDate? = null
+        while (j < minOf(hi, mid + UNDATED_SCAN_LIMIT)) {
+            d = dateAt(j)
+            if (d != null) break
+            j++
+        }
+        if (d == null || d >= target) hi = mid else lo = j + 1
+    }
+    return lo
+}
+
+const val UNDATED_SCAN_LIMIT = 10
+
+/**
+ * Lists the pictures taken on [date], newest first. The start and end of that day are found by
+ * binary search (about 14 probes each, a Browse plus a HEAD request per probe) instead of reading
+ * every picture's date.
+ */
+suspend fun listPicturesOn(date: LocalDate): List<CameraPicture> = withContext(Dispatchers.IO) {
+    val total = numPicsOnCamera
+    val cache = HashMap<Int, LocalDate?>()
+    val dateAt = { i: Int ->
+        if (cache.containsKey(i)) cache[i] else {
+            val pic = browsePictures(i, 1).firstOrNull()
+            val d = pic?.let { it.date ?: fetchPictureDate(it.thumbName) }
+            cache[i] = d
+            d
+        }
+    }
+    val start = firstIndexOnOrAfter(total, date, 0, dateAt)
+    val end = firstIndexOnOrAfter(total, date.plusDays(1), start, dateAt)
+    val result = ArrayList<CameraPicture>()
+    var index = start
+    while (index < end) {
+        val count = minOf(imagesPerRequest, end - index)
+        result.addAll(browsePictures(index, count))
+        index += count
+        delay(THUMBNAIL_PAUSE_MS)
+    }
+    result.reversed()
+}
+
+/**
  * Downloads the originals of [pictures] one by one, pausing [BATCH_PAUSE_MS] between them so the
  * camera has time to process. [onProgress] receives (finished so far, failed so far).
  * Returns the number of failed pictures.

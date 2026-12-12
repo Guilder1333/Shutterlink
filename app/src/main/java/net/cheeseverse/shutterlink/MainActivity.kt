@@ -63,6 +63,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.window.Dialog
+import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.SelectableDates
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.DatePicker
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat.startActivity
 import coil.compose.AsyncImage
@@ -98,8 +106,9 @@ class MainActivity : ComponentActivity() {
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         if(cameraMode != "" && (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_VOLUME_UP)) {
             GlobalScope.launch { captureImage() }
+            return true
         }
-        return true
+        return super.onKeyDown(keyCode, event) //must reach super or the Back key is swallowed
     }
 
     override fun onStop() {
@@ -110,6 +119,7 @@ class MainActivity : ComponentActivity() {
 }
 
 //UI Below
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun initBox(ctx: Context) {
     var totalPictures by remember { mutableStateOf(numPicsOnCamera)}
@@ -124,7 +134,7 @@ fun initBox(ctx: Context) {
     var downloadScreen by remember { mutableStateOf("menu") } //"menu" or "preview" in download mode
     var cameraReady by remember { mutableStateOf(requestedPages >= 0) }
     var batchBusyText by remember { mutableStateOf<String?>(null) } //shown while counting pictures
-    var batchDays by remember { mutableStateOf(0) }
+    var batchPeriod by remember { mutableStateOf("") } //e.g. "today", "on 2026-11-16"
     var batchSkipped by remember { mutableStateOf(0) }
     var batchPending by remember { mutableStateOf<List<CameraPicture>?>(null) } //awaiting confirmation
     var batchRunning by remember { mutableStateOf(false) }
@@ -132,6 +142,28 @@ fun initBox(ctx: Context) {
     var batchTotal by remember { mutableStateOf(0) }
     var batchJob by remember { mutableStateOf<Job?>(null) }
     var batchResult by remember { mutableStateOf<String?>(null) }
+    val lookupBatch: (String, suspend () -> List<CameraPicture>) -> Unit = { period, lookup ->
+        batchPeriod = period
+        batchBusyText = "Counting pictures..."
+        GlobalScope.launch {
+            try {
+                val (todo, skipped) = skipAlreadyDownloaded(ctx, lookup())
+                batchSkipped = skipped
+                batchPending = todo
+            } catch (e: Exception) {
+                println("Unable to list pictures: $e")
+                batchResult = "Unable to read the picture list: ${e.message ?: e}"
+            }
+            batchBusyText = null
+        }
+    }
+    val datePickerState = rememberDatePickerState(
+        initialSelectedDateMillis = LocalDate.now().atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli(),
+        selectableDates = object : SelectableDates {
+            override fun isSelectableDate(utcTimeMillis: Long) =
+                java.time.Instant.ofEpochMilli(utcTimeMillis).atZone(java.time.ZoneOffset.UTC).toLocalDate() <= LocalDate.now()
+        }
+    )
     val inDownloadMenu = connectionMethodSelected && connectionToSelect == 1 && downloadScreen == "menu"
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -195,53 +227,48 @@ fun initBox(ctx: Context) {
         }
 
         if (inDownloadMenu && batchBusyText == null && batchPending == null && !batchRunning && batchResult == null) {
-            Dialog(onDismissRequest = { /*This dialog can't be dismissed*/ }) {
-                Card(
+            BackHandler { connectionMethodSelected = false } //back returns to the mode selection
+            Surface(modifier = Modifier.fillMaxSize().zIndex(5f), color = MaterialTheme.colorScheme.background) {
+                Column(
                     modifier = Modifier
-                        .fillMaxWidth()
+                        .padding(contentPadding)
+                        .verticalScroll(rememberScrollState())
                         .padding(16.dp),
-                    shape = RoundedCornerShape(16.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (!cameraReady) {
-                            Text("Connecting to camera...")
-                        }
-                        Button(
-                            onClick = { downloadScreen = "preview" },
+                    if (!cameraReady) {
+                        Text("Connecting to camera...", color = MaterialTheme.colorScheme.onBackground)
+                    }
+                    Button(
+                        onClick = { downloadScreen = "preview" },
+                        enabled = cameraReady,
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Preview") }
+                    Text(
+                        "Batch transfer",
+                        fontSize = 4.em,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
+                    DatePicker(state = datePickerState, title = null, headline = null, showModeToggle = false)
+                    val selectedDate = datePickerState.selectedDateMillis?.let {
+                        java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneOffset.UTC).toLocalDate()
+                    }
+                    Button(
+                        onClick = { selectedDate?.let { d -> lookupBatch("on $d") { listPicturesOn(d) } } },
+                        enabled = cameraReady && selectedDate != null,
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text(if (selectedDate == null) "Select a date" else "Download pictures from $selectedDate") }
+                    Text("Or download several days at once:", color = MaterialTheme.colorScheme.onBackground)
+                    listOf(1 to "Today", 2 to "Last 2 days", 3 to "Last 3 days", 7 to "Last 7 days").forEach { (days, label) ->
+                        OutlinedButton(
+                            onClick = {
+                                val period = if (days == 1) "today" else "in the last $days days"
+                                lookupBatch(period) { listPicturesSince(LocalDate.now().minusDays((days - 1).toLong())) }
+                            },
                             enabled = cameraReady,
                             modifier = Modifier.fillMaxWidth()
-                        ) { Text("Preview") }
-                        Text(
-                            "Batch transfer",
-                            fontSize = 4.em,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.padding(top = 8.dp)
-                        )
-                        listOf(1 to "Today", 2 to "Last 2 days", 3 to "Last 3 days", 7 to "Last 7 days").forEach { (days, label) ->
-                            OutlinedButton(
-                                onClick = {
-                                    batchDays = days
-                                    batchBusyText = "Counting pictures..."
-                                    GlobalScope.launch {
-                                        try {
-                                            val found = listPicturesSince(LocalDate.now().minusDays((days - 1).toLong()))
-                                            val (todo, skipped) = skipAlreadyDownloaded(ctx, found)
-                                            batchSkipped = skipped
-                                            batchPending = todo
-                                        } catch (e: Exception) {
-                                            println("Unable to list pictures: $e")
-                                            batchResult = "Unable to read the picture list: ${e.message ?: e}"
-                                        }
-                                        batchBusyText = null
-                                    }
-                                },
-                                enabled = cameraReady,
-                                modifier = Modifier.fillMaxWidth()
-                            ) { Text(label) }
-                        }
+                        ) { Text(label) }
                     }
                 }
             }
@@ -259,7 +286,7 @@ fun initBox(ctx: Context) {
         }
 
         batchPending?.let { pics ->
-            val periodText = if (batchDays == 1) "today" else "in the last $batchDays days"
+            val periodText = batchPeriod
             if (pics.isEmpty()) {
                 AlertDialog(
                     onDismissRequest = { batchPending = null },
@@ -297,7 +324,7 @@ fun initBox(ctx: Context) {
         }
 
         if (batchRunning) {
-            Dialog(onDismissRequest = { /*This dialog can't be dismissed*/ }) {
+            Dialog(onDismissRequest = { batchJob?.cancel() }, properties = DialogProperties(dismissOnClickOutside = false)) { //back = Cancel
                 Card(modifier = Modifier.fillMaxWidth().padding(16.dp), shape = RoundedCornerShape(16.dp)) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text("Downloading $batchDone of $batchTotal")
@@ -321,7 +348,7 @@ fun initBox(ctx: Context) {
         }
 
         if (!connectionMethodSelected) {
-            Dialog(onDismissRequest = { /*This dialog can't be dismissed*/ }) {
+            Dialog(onDismissRequest = { (ctx as? android.app.Activity)?.finish() }) { //back leaves the app
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
