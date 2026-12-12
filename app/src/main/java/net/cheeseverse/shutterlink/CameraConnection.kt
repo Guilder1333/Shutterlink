@@ -236,75 +236,79 @@ suspend fun downloadHQImage(path: String, ctx: Context, downloadDialogVisible: (
 
 suspend fun constantlyAdvertiseSSDP(socket: MulticastSocket) {
     while(picReceiverConnectionStage < 4) {
-        val bytes = ("M-SEARCH * HTTP/1.1\r\n" +
-                "HOST: 239.255.255.250:1900\r\n" +
-                "MAN: \"ssdp:discover\"\r\n" +
-                "MX: 2\r\n" +
-                "ST: urn:schemas-upnp-org:device:MediaServer:1\r\n" +
-                "\r\n").toByteArray(Charsets.UTF_8)
-        val advPacket =
-            DatagramPacket(bytes, bytes.size, InetAddress.getByName("239.255.255.250"), 1900)
-        socket.send(advPacket)
-
-        advertiseSSDPPacket(
-            "NOTIFY * HTTP/1.1\r\n" +
+        try { //the send fails while the phone is off the camera's network; keep trying instead of crashing
+            val bytes = ("M-SEARCH * HTTP/1.1\r\n" +
                     "HOST: 239.255.255.250:1900\r\n" +
-                    "CACHE-CONTROL: max-age=1800\r\n" +
-                    "LOCATION: http://$deviceIPAddress:49152/dms/ddd.xml\r\n" +
-                    "NT: uuid:$deviceUUID\r\n" +
-                    "NTS: ssdp:alive\r\n" +
-                    "SERVER: Shutterlink/1.0/1\r\n" +
-                    "USN: uuid:$deviceUUID\r\n" +
-                    "\r\n", socket
-        )
+                    "MAN: \"ssdp:discover\"\r\n" +
+                    "MX: 2\r\n" +
+                    "ST: urn:schemas-upnp-org:device:MediaServer:1\r\n" +
+                    "\r\n").toByteArray(Charsets.UTF_8)
+            val advPacket =
+                DatagramPacket(bytes, bytes.size, InetAddress.getByName("239.255.255.250"), 1900)
+            socket.send(advPacket)
 
-        advertiseSSDPPacket(
-            "NOTIFY * HTTP/1.1\r\n" +
-                    "HOST: 239.255.255.250:1900\r\n" +
-                    "CACHE-CONTROL: max-age=1800\r\n" +
-                    "LOCATION: http://$deviceIPAddress:49152/dms/ddd.xml\r\n" +
-                    "NT: upnp:rootdevice\r\n" +
-                    "NTS: ssdp:alive\r\n" +
-                    "SERVER: Shutterlink/1.0/1\r\n" +
-                    "USN: uuid:$deviceUUID::upnp:rootdevice\r\n" +
-                    "\r\n", socket
-        )
+            advertiseSSDPPacket(
+                "NOTIFY * HTTP/1.1\r\n" +
+                        "HOST: 239.255.255.250:1900\r\n" +
+                        "CACHE-CONTROL: max-age=1800\r\n" +
+                        "LOCATION: http://$deviceIPAddress:49152/dms/ddd.xml\r\n" +
+                        "NT: uuid:$deviceUUID\r\n" +
+                        "NTS: ssdp:alive\r\n" +
+                        "SERVER: Shutterlink/1.0/1\r\n" +
+                        "USN: uuid:$deviceUUID\r\n" +
+                        "\r\n", socket
+            )
 
-        advertiseSSDPPacket(
-            "NOTIFY * HTTP/1.1\r\n" +
-                    "HOST: 239.255.255.250:1900\r\n" +
-                    "CACHE-CONTROL: max-age=1800\r\n" +
-                    "LOCATION: http://$deviceIPAddress:49152/dms/ddd.xml\r\n" +
-                    "NT: urn:schemas-upnp-org:device:MediaServer:1\r\n" +
-                    "NTS: ssdp:alive\r\n" +
-                    "SERVER: Shutterlink/1.0/1\r\n" +
-                    "USN: uuid:$deviceUUID::urn:schemas-upnp-org:device:MediaServer:1\r\n" +
-                    "\r\n", socket
-        )
+            advertiseSSDPPacket(
+                "NOTIFY * HTTP/1.1\r\n" +
+                        "HOST: 239.255.255.250:1900\r\n" +
+                        "CACHE-CONTROL: max-age=1800\r\n" +
+                        "LOCATION: http://$deviceIPAddress:49152/dms/ddd.xml\r\n" +
+                        "NT: upnp:rootdevice\r\n" +
+                        "NTS: ssdp:alive\r\n" +
+                        "SERVER: Shutterlink/1.0/1\r\n" +
+                        "USN: uuid:$deviceUUID::upnp:rootdevice\r\n" +
+                        "\r\n", socket
+            )
 
-        advertiseSSDPPacket(
-            "NOTIFY * HTTP/1.1\r\n" +
-                    "HOST: 239.255.255.250:1900\r\n" +
-                    "CACHE-CONTROL: max-age=1800\r\n" +
-                    "LOCATION: http://$deviceIPAddress:49152/dms/ddd.xml\r\n" +
-                    "NT: urn:schemas-upnp-org:service:ContentDirectory:1\r\n" +
-                    "NTS: ssdp:alive\r\n" +
-                    "SERVER: Shutterlink/1.0/1\r\n" +
-                    "USN: uuid:$deviceUUID::urn:schemas-upnp-org:service:ContentDirectory:1\r\n" +
-                    "\r\n", socket
-        )
+            advertiseSSDPPacket(
+                "NOTIFY * HTTP/1.1\r\n" +
+                        "HOST: 239.255.255.250:1900\r\n" +
+                        "CACHE-CONTROL: max-age=1800\r\n" +
+                        "LOCATION: http://$deviceIPAddress:49152/dms/ddd.xml\r\n" +
+                        "NT: urn:schemas-upnp-org:device:MediaServer:1\r\n" +
+                        "NTS: ssdp:alive\r\n" +
+                        "SERVER: Shutterlink/1.0/1\r\n" +
+                        "USN: uuid:$deviceUUID::urn:schemas-upnp-org:device:MediaServer:1\r\n" +
+                        "\r\n", socket
+            )
 
-        advertiseSSDPPacket(
-            "NOTIFY * HTTP/1.1\r\n" +
-                    "HOST: 239.255.255.250:1900\r\n" +
-                    "CACHE-CONTROL: max-age=1800\r\n" +
-                    "LOCATION: http://$deviceIPAddress:49152/dms/ddd.xml\r\n" +
-                    "NT: urn:schemas-upnp-org:service:ConnectionManager:1\r\n" +
-                    "NTS: ssdp:alive\r\n" +
-                    "SERVER: Shutterlink/1.0/1\r\n" +
-                    "USN: uuid:$deviceUUID::urn:schemas-upnp-org:service:ConnectionManager:1\r\n" +
-                    "\r\n", socket
-        )
+            advertiseSSDPPacket(
+                "NOTIFY * HTTP/1.1\r\n" +
+                        "HOST: 239.255.255.250:1900\r\n" +
+                        "CACHE-CONTROL: max-age=1800\r\n" +
+                        "LOCATION: http://$deviceIPAddress:49152/dms/ddd.xml\r\n" +
+                        "NT: urn:schemas-upnp-org:service:ContentDirectory:1\r\n" +
+                        "NTS: ssdp:alive\r\n" +
+                        "SERVER: Shutterlink/1.0/1\r\n" +
+                        "USN: uuid:$deviceUUID::urn:schemas-upnp-org:service:ContentDirectory:1\r\n" +
+                        "\r\n", socket
+            )
+
+            advertiseSSDPPacket(
+                "NOTIFY * HTTP/1.1\r\n" +
+                        "HOST: 239.255.255.250:1900\r\n" +
+                        "CACHE-CONTROL: max-age=1800\r\n" +
+                        "LOCATION: http://$deviceIPAddress:49152/dms/ddd.xml\r\n" +
+                        "NT: urn:schemas-upnp-org:service:ConnectionManager:1\r\n" +
+                        "NTS: ssdp:alive\r\n" +
+                        "SERVER: Shutterlink/1.0/1\r\n" +
+                        "USN: uuid:$deviceUUID::urn:schemas-upnp-org:service:ConnectionManager:1\r\n" +
+                        "\r\n", socket
+            )
+        } catch (e: java.io.IOException) {
+            println("SSDP send failed, will retry: $e")
+        }
         delay(4000)
     }
 }
@@ -328,7 +332,13 @@ suspend fun ackDiscoveryPackets() {
     while(!gotRequest) {
         var receivedData = ByteArray(255)
         var receivedPacket = DatagramPacket(receivedData, 255)
-        listenSocket.receive(receivedPacket)
+        try {
+            listenSocket.receive(receivedPacket)
+        } catch (e: java.io.IOException) {
+            println("SSDP receive failed, will retry: $e")
+            delay(1000)
+            continue
+        }
         if(receivedPacket.address == InetAddress.getByName(deviceIPAddress)) {
             continue
         }
