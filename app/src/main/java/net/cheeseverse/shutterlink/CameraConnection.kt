@@ -651,6 +651,131 @@ private fun browsePictures(startingIndex: Int, count: Int): List<CameraPicture> 
     }
 }
 
+/** A temporarily downloaded preview image plus whatever the camera told us about the picture. */
+data class PicturePreview(val file: File, val details: List<Pair<String, String>>)
+
+/** HEAD request against the camera's media server; null if the file does not exist. */
+private fun headFile(name: String): HttpURLConnection? {
+    val con = URL("http://$cameraIPAddress:50001/$name").openConnection() as HttpURLConnection
+    con.requestMethod = "HEAD"
+    con.connectTimeout = CAMERA_TIMEOUT_MS
+    con.readTimeout = CAMERA_TIMEOUT_MS
+    if (con.responseCode != 200) { con.disconnect(); return null }
+    return con
+}
+
+private fun formatBytes(bytes: Long): String =
+    if (bytes >= 1_000_000) String.format(java.util.Locale.US, "%.1f MB", bytes / 1_000_000.0) else "${bytes / 1000} kB"
+
+/**
+ * Downloads the small preview of a picture (DS*, or DL* on cameras that use that name) into the
+ * app cache (wiped when the app stops) and collects the information available about it: the
+ * recording time and file size from the camera's response headers, and the EXIF data in the preview.
+ * [thumbName] is the grid thumbnail name (DT*.JPG).
+ */
+suspend fun loadPicturePreview(ctx: Context, thumbName: String): PicturePreview = withContext(Dispatchers.IO) {
+    val rest = thumbName.substring(2) // e.g. 1110078.JPG
+    var previewName = "DS$rest"
+    val bytes = try {
+        readBytesWithTimeout("http://$cameraIPAddress:50001/$previewName")
+    } catch (e: Exception) {
+        if (e is CancellationException) throw e
+        previewName = "DL$rest"
+        readBytesWithTimeout("http://$cameraIPAddress:50001/$previewName")
+    }
+    val file = File(ctx.cacheDir, previewName)
+    file.writeBytes(bytes)
+
+    val details = ArrayList<Pair<String, String>>()
+    val id = rest.substringBefore('.')
+    details.add("Picture" to if (id.length == 7) id.take(3) + "-" + id.drop(3) else id)
+
+    // Recording time: header of the thumbnail request (the original reports 0000-00-00)
+    var taken: String? = null
+    try {
+        headFile(thumbName)?.let { con ->
+            taken = con.getHeaderField("X-REC_DATE_TIME")?.takeUnless { it.startsWith("0000") }?.replace('T', ' ')
+            con.disconnect()
+        }
+    } catch (e: Exception) { println("No recording time for $thumbName: $e") }
+
+    // Original: file size, and whether it is a video
+    var isVideo = false
+    try {
+        val orig = "DO$rest"
+        var con = headFile(orig)
+        if (con == null) { con = headFile(orig.dropLast(3) + "mp4"); isVideo = con != null }
+        con?.let {
+            val size = it.getHeaderField("X-FILE_SIZE")?.toLongOrNull()
+            it.disconnect()
+            if (size != null) details.add("Original size" to formatBytes(size))
+        }
+    } catch (e: Exception) { println("No original info for $thumbName: $e") }
+    details.add(1, "Type" to if (isVideo) "Video (preview frame shown)" else "Photo")
+
+    // Dimensions: the preview's size from the file itself, the original's from the EXIF in its first bytes
+    val previewSize = android.graphics.BitmapFactory.Options().also {
+        it.inJustDecodeBounds = true
+        android.graphics.BitmapFactory.decodeFile(file.absolutePath, it)
+    }.let { if (it.outWidth > 0) "${it.outWidth} × ${it.outHeight}" else null }
+    var fullSize: String? = null
+    if (!isVideo) {
+        try {
+            val con = URL("http://$cameraIPAddress:50001/DO$rest").openConnection() as HttpURLConnection
+            con.connectTimeout = CAMERA_TIMEOUT_MS
+            con.readTimeout = CAMERA_TIMEOUT_MS
+            con.setRequestProperty("Range", "bytes=0-131071") //EXIF sits at the start; don't pull the whole original
+            val head = try {
+                con.inputStream.use { ins ->
+                    val buf = ByteArray(131072)
+                    var n = 0
+                    while (n < buf.size) { val r = ins.read(buf, n, buf.size - n); if (r < 0) break; n += r }
+                    buf.copyOf(n)
+                }
+            } finally { con.disconnect() }
+            val ex = android.media.ExifInterface(head.inputStream())
+            var w = ex.getAttributeInt(android.media.ExifInterface.TAG_PIXEL_X_DIMENSION, 0)
+            var h = ex.getAttributeInt(android.media.ExifInterface.TAG_PIXEL_Y_DIMENSION, 0)
+            if (w <= 0 || h <= 0) {
+                w = ex.getAttributeInt(android.media.ExifInterface.TAG_IMAGE_WIDTH, 0)
+                h = ex.getAttributeInt(android.media.ExifInterface.TAG_IMAGE_LENGTH, 0)
+            }
+            if (w > 0 && h > 0) fullSize = "$w × $h"
+            println("Preview of $thumbName: preview=$previewSize full=$fullSize (read ${head.size} bytes of original)")
+        } catch (e: Exception) { println("No full size for $thumbName: $e") }
+    }
+    if (previewSize != null || fullSize != null) {
+        details.add("Dimensions" to listOfNotNull(fullSize?.let { "$it (full)" }, previewSize?.let { "$it (preview)" }).joinToString(" · "))
+    }
+
+    try {
+        val exif = android.media.ExifInterface(file.absolutePath)
+        if (taken == null) taken = exif.getAttribute(android.media.ExifInterface.TAG_DATETIME_ORIGINAL)
+            ?.let { it.take(10).replace(':', '-') + it.drop(10) }
+        taken?.let { details.add(1, "Taken" to it) }
+
+        val model = listOfNotNull(
+            exif.getAttribute(android.media.ExifInterface.TAG_MAKE),
+            exif.getAttribute(android.media.ExifInterface.TAG_MODEL)
+        ).joinToString(" ")
+        if (model.isNotBlank()) details.add("Camera" to model)
+        exif.getAttribute("LensModel")?.takeIf { it.isNotBlank() }?.let { details.add("Lens" to it) }
+        val exposure = exif.getAttributeDouble(android.media.ExifInterface.TAG_EXPOSURE_TIME, 0.0)
+        if (exposure > 0) details.add("Exposure" to if (exposure < 1) "1/${Math.round(1 / exposure)} s" else "$exposure s")
+        val aperture = exif.getAttributeDouble(android.media.ExifInterface.TAG_F_NUMBER, 0.0)
+        if (aperture > 0) details.add("Aperture" to String.format(java.util.Locale.US, "f/%.1f", aperture))
+        exif.getAttribute(android.media.ExifInterface.TAG_ISO_SPEED_RATINGS)?.let { details.add("ISO" to it) }
+        val focal = exif.getAttributeDouble(android.media.ExifInterface.TAG_FOCAL_LENGTH, 0.0)
+        if (focal > 0) details.add("Focal length" to String.format(java.util.Locale.US, "%.0f mm", focal))
+        val bias = exif.getAttributeDouble(android.media.ExifInterface.TAG_EXPOSURE_BIAS_VALUE, Double.NaN)
+        if (!bias.isNaN()) details.add("Exposure comp." to String.format(java.util.Locale.US, "%+.1f EV", bias))
+    } catch (e: Exception) {
+        println("Unable to read EXIF of $previewName: $e")
+        taken?.let { details.add(1, "Taken" to it) }
+    }
+    PicturePreview(file, details)
+}
+
 /**
  * The camera's Browse response carries no dates (seen on the DC-FZ85, which reports modelname DC9602), but it sends the
  * recording time in an X-REC_DATE_TIME header when a thumbnail is requested. A HEAD request is enough.

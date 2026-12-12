@@ -63,6 +63,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.window.Dialog
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.SelectableDates
@@ -129,8 +132,9 @@ fun initBox(ctx: Context) {
     var downloadProgress by remember { mutableStateOf(0.0f)}
     var connectionMethodSelected by remember { mutableStateOf(false)}
     var connectionToSelect by remember { mutableStateOf(1)}
-    var imagePreviewVisible by remember { mutableStateOf(false)}
-    var imageToPreview by remember { mutableStateOf("")}
+    var previewThumb by remember { mutableStateOf<String?>(null) } //thumbnail name of the picture being previewed
+    var previewData by remember { mutableStateOf<PicturePreview?>(null) }
+    var previewError by remember { mutableStateOf<String?>(null) }
     var downloadScreen by remember { mutableStateOf("menu") } //"menu" or "preview" in download mode
     var cameraReady by remember { mutableStateOf(requestedPages >= 0) }
     var batchBusyText by remember { mutableStateOf<String?>(null) } //shown while counting pictures
@@ -155,6 +159,18 @@ fun initBox(ctx: Context) {
                 batchResult = "Unable to read the picture list: ${e.message ?: e}"
             }
             batchBusyText = null
+        }
+    }
+    LaunchedEffect(previewThumb) {
+        previewData = null
+        previewError = null
+        val thumb = previewThumb ?: return@LaunchedEffect
+        try {
+            previewData = loadPicturePreview(ctx, thumb)
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            println("Unable to load preview of $thumb: $e")
+            previewError = "Unable to load the preview: ${e.message ?: e}"
         }
     }
     val datePickerState = rememberDatePickerState(
@@ -212,18 +228,51 @@ fun initBox(ctx: Context) {
             }
         }
 
-        if (imagePreviewVisible) {
-            Dialog(onDismissRequest = { imagePreviewVisible = false}) {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
-                ) {
-                    AsyncImage(model = File(ctx.cacheDir, imageToPreview), contentDescription = "Image Preview")
-                }
-            }
-        }
-
         if (connectionMethodSelected && connectionToSelect == 1 && downloadScreen == "preview") {
             BackHandler { downloadScreen = "menu" }
+        }
+
+        previewThumb?.let { thumb ->
+            BackHandler { previewThumb = null }
+            Surface(modifier = Modifier.fillMaxSize().zIndex(6f), color = MaterialTheme.colorScheme.background) {
+                Column(modifier = Modifier.padding(contentPadding).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        // the small thumbnail stands in until the larger preview arrives
+                        AsyncImage(
+                            model = previewData?.file ?: File(ctx.cacheDir, thumb),
+                            contentDescription = "Image Preview",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        if (previewData == null && previewError == null) CircularProgressIndicator()
+                    }
+                    previewError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    previewData?.let { data ->
+                        Column(
+                            modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp).verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            data.details.forEach { (label, value) ->
+                                Row {
+                                    Text(label, modifier = Modifier.width(130.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(value, color = MaterialTheme.colorScheme.onBackground)
+                                }
+                            }
+                        }
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { previewThumb = null }, modifier = Modifier.weight(1f)) { Text("Close") }
+                        Button(
+                            onClick = {
+                                GlobalScope.launch {
+                                    downloadAndNotify(ctx, thumb, snackbarHostState, { visible -> downloading = visible }, { dp -> downloadProgress = dp })
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Download") }
+                    }
+                }
+            }
         }
 
         if (inDownloadMenu && batchBusyText == null && batchPending == null && !batchRunning && batchResult == null) {
@@ -515,8 +564,7 @@ fun initBox(ctx: Context) {
                         snackbarHostState,
                         { visible -> downloading = visible },
                         { dp -> downloadProgress = dp },
-                        {vis -> imagePreviewVisible = vis},
-                        {itm -> imageToPreview = itm});
+                        { thumb -> previewThumb = thumb });
                 } //PicList
             }
 

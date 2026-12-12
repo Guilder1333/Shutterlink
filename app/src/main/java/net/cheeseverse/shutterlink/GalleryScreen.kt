@@ -32,7 +32,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat.startActivity
 import coil.compose.AsyncImage
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -76,6 +78,44 @@ private fun requestPage(ctx: Context, page: Int) {
     }
 }
 
+/** Downloads the original of [thumbnail] to the phone's gallery and offers to open it. */
+suspend fun downloadAndNotify(
+    ctx: Context,
+    thumbnail: String,
+    snackbarHostState: SnackbarHostState,
+    downloading: (Boolean) -> Unit,
+    downloadProgress: (Float) -> Unit
+) {
+    val imageUri = try {
+        downloadHQImage(thumbnail, ctx, downloading, downloadProgress)
+    } catch (e: Exception) {
+        if (e is kotlinx.coroutines.CancellationException) throw e
+        println("Download of $thumbnail failed: $e")
+        downloading(false)
+        withContext(Dispatchers.Main) {
+            snackbarHostState.showSnackbar("Download failed: ${e.message ?: e}", duration = SnackbarDuration.Short)
+        }
+        return
+    }
+    withContext(Dispatchers.Main) {
+        val result = snackbarHostState.showSnackbar(
+            message = "Content Downloaded",
+            actionLabel = "Open",
+            duration = SnackbarDuration.Short,
+            withDismissAction = true
+        )
+        if (result == SnackbarResult.ActionPerformed) {
+            val intent = Intent(Intent.ACTION_VIEW)
+            intent.setDataAndType(imageUri, "image/*")
+            intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (intent.resolveActivity(ctx.packageManager) != null) {
+                startActivity(ctx, intent, null)
+            }
+        }
+    }
+}
+
 /**
  * Scrollable gallery of all pictures on the camera.
  *
@@ -91,10 +131,8 @@ fun PicList(
     snackbarHostState: SnackbarHostState,
     downloading: (Boolean) -> Unit,
     downloadProgress: (Float) -> Unit,
-    imagePreviewVisible: (Boolean) -> Unit,
-    imageToPreview: (String) -> Unit
+    onPreview: (String) -> Unit
 ) {
-    val scope = rememberCoroutineScope()
     val gridState = rememberLazyGridState()
 
     LaunchedEffect(gridState, totalPictures) {
@@ -135,39 +173,10 @@ fun PicList(
                     model = File(ctx.cacheDir, thumbnail),
                     contentDescription = null,
                     modifier = cellModifier.combinedClickable(
-                        onLongClick = {
-                            GlobalScope.launch {
-                                downloadThumbnail(ctx, "DL" + thumbnail.substring(2), imageToPreview)
-                                imagePreviewVisible(true)
-                            }
+                        onLongClick = { //quick download without previewing
+                            GlobalScope.launch { downloadAndNotify(ctx, thumbnail, snackbarHostState, downloading, downloadProgress) }
                         },
-                        onClick = {
-                            GlobalScope.launch {
-                                val imageUri = downloadHQImage(
-                                    thumbnail,
-                                    ctx,
-                                    { visible -> downloading(visible) },
-                                    downloadProgress
-                                )
-                                scope.launch {
-                                    val result = snackbarHostState.showSnackbar(
-                                        message = "Content Downloaded",
-                                        actionLabel = "Open",
-                                        duration = SnackbarDuration.Short,
-                                        withDismissAction = true
-                                    )
-                                    if (result == SnackbarResult.ActionPerformed) {
-                                        val intent = Intent(Intent.ACTION_VIEW)
-                                        intent.setDataAndType(imageUri, "image/*")
-                                        intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                        if (intent.resolveActivity(ctx.packageManager) != null) {
-                                            startActivity(ctx, intent, null)
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        onClick = { onPreview(thumbnail) }
                     ),
                     contentScale = ContentScale.Crop
                 )
