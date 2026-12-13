@@ -63,6 +63,7 @@ The Remote screen shows:
 * **Live view** of what the camera sees. It starts by itself and can be turned off with the "Live view" switch under the picture, which saves battery on both the camera and the phone. The camera sends frames at its own rate; the app has no control over it.
 * **Shutter** button, which releases the shutter. The volume keys do the same.
 * **Zoom**: hold "Wide" or "Tele" to zoom while you keep pressing; the zoom stops when you let go. "Fast zoom" uses the camera's faster speed. Zooming works by holding a direction, it does not jump to a given value.
+* **Zoom slider** under the picture: drag to a focal length and the app zooms there, using the live view's zoom value as feedback (so it needs live view on). Far away it zooms continuously, then it finishes with short taps. Below the slider, `<<` `<` `>` `>>` zoom wide or tele while held (double arrows fast, single arrows normal).
 * **Zoom value** under the picture: the focal length in 35 mm equivalent millimetres (including the camera's digital zoom range), with a bar between the lens's minimum and maximum. It comes with the live view stream, so it is only shown while live view is on.
 * **Battery and remaining shots** (as far as the camera reports them). "Show camera state" lists everything the camera reports, including its temperature level.
 

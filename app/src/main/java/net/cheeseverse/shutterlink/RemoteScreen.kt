@@ -20,6 +20,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import kotlin.math.abs
+import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Slider
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.DisposableEffect
@@ -57,7 +63,9 @@ fun RemoteScreen(ctx: Context, contentPadding: PaddingValues, onLeave: () -> Uni
     val scope = rememberCoroutineScope()
     val connected = DownloadState.connected
     var result by remember { mutableStateOf("") }
-    var fastZoom by remember { mutableStateOf(false) }
+    val seeker = remember { ZoomSeeker() }
+    var dragging by remember { mutableStateOf(false) }
+    var sliderPos by remember { mutableFloatStateOf(0f) }
     var showState by remember { mutableStateOf(false) }
     BackHandler { onLeave() }
 
@@ -72,6 +80,76 @@ fun RemoteScreen(ctx: Context, contentPadding: PaddingValues, onLeave: () -> Uni
         while (connected) {
             readZoomRange()?.let { zoomRange = it }
             kotlinx.coroutines.delay(5000)
+        }
+    }
+
+    LaunchedEffect(connected) { //chases the slider's target using the focal length the live view reports
+        if (!connected) return@LaunchedEffect
+        val lag = 0.4 //seconds the zoom keeps going after a stop is ordered
+        val samples = ArrayList<Pair<Long, Int>>()
+        var attempts = 0 //continuous runs and taps for the current target
+        var tapMs = 150L
+        var tapTarget: Int? = null
+        while (true) {
+            val now = android.os.SystemClock.uptimeMillis()
+            val current = LiveView.focalMm
+            if (current > 0) samples.add(now to current)
+            samples.removeAll { now - it.first > 400 }
+            val target = seeker.target
+            if (target != tapTarget) { tapTarget = target; attempts = 0; tapMs = 150L }
+
+            if (target != null && current > 0 && abs(target - current) < bandsFor(target).fine) {
+                // Fine phase: stop the continuous zoom, then tap and look at the result after each tap
+                if (seeker.moving != null) {
+                    seeker.moving = null
+                    withContext(Dispatchers.IO) { sendCameraCommand("zoomstop") }
+                    kotlinx.coroutines.delay(350)
+                    continue
+                }
+                val tap = fineTapToward(current, target)
+                if (tap == null || attempts >= MAX_ATTEMPTS) {
+                    println("Zoom seek ended at $current mm for target $target mm after $attempts attempts")
+                    if (!dragging) seeker.target = null //close enough
+                    kotlinx.coroutines.delay(100)
+                    continue
+                }
+                val before = current
+                withContext(Dispatchers.IO) { sendCameraCommand(tap) }
+                val started = android.os.SystemClock.uptimeMillis()
+                while (android.os.SystemClock.uptimeMillis() - started < tapMs) {
+                    kotlinx.coroutines.delay(20)
+                    val f = LiveView.focalMm
+                    if (f > 0 && (f - target).toLong() * (before - target) <= 0L) break //passed the target: stop at once
+                }
+                withContext(Dispatchers.IO) { sendCameraCommand("zoomstop") }
+                attempts++
+                kotlinx.coroutines.delay(350) //let the frames catch up with where it ended
+                val after = LiveView.focalMm
+                if (after > 0) {
+                    val overshot = (after - target).toLong() * (before - target) < 0L
+                    println("Zoom tap $attempts: $tap for $tapMs ms, $before -> $after mm (target $target)")
+                    tapMs = nextTapMs(tapMs, after - before, overshot, minMovedMm = (bandsFor(target).tolerance / 2).coerceAtLeast(1))
+                }
+                continue
+            }
+
+            if (target != null && seeker.moving == null && attempts >= MAX_ATTEMPTS) { //continuous runs count too
+                println("Zoom seek gave up at $current mm for target $target mm after $attempts attempts")
+                if (!dragging) seeker.target = null
+                kotlinx.coroutines.delay(100)
+                continue
+            }
+            val command = if (target == null || current <= 0) null else zoomCommandToward(current, target, seeker.moving, zoomVelocity(samples), lag)
+            if (command != null && seeker.moving == null) {
+                attempts++
+                println("Zoom run $attempts: $command from $current mm (target $target)")
+            }
+            if (command != seeker.moving) {
+                seeker.moving = command
+                withContext(Dispatchers.IO) { sendCameraCommand(command ?: "zoomstop") }
+                if (command == null && target != null) kotlinx.coroutines.delay(350) //settle, then the fine phase (or another run) takes over
+            }
+            kotlinx.coroutines.delay(40)
         }
     }
 
@@ -113,26 +191,52 @@ fun RemoteScreen(ctx: Context, contentPadding: PaddingValues, onLeave: () -> Uni
                         )
                     }
                 }
-                val focal = LiveView.focalMm
-                val range = zoomRange
-                if (focal > 0) {
-                    Text("Zoom $focal mm (35 mm equivalent)", color = MaterialTheme.colorScheme.onBackground)
-                    if (range != null) { //logarithmic: each doubling of the focal length is the same distance
-                        val position = (kotlin.math.ln(focal.toFloat() / range.first) / kotlin.math.ln(range.second.toFloat() / range.first)).coerceIn(0f, 1f)
-                        LinearProgressIndicator(progress = { position }, modifier = Modifier.fillMaxWidth())
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("${range.first} mm", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text("${range.second} mm", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                } else if (liveOn) {
-                    Text("The zoom value appears once live view delivers frames.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                } else {
-                    Text("Turn live view on to see the zoom value.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Switch(checked = liveOn, onCheckedChange = { liveOn = it })
                     Text("Live view", color = MaterialTheme.colorScheme.onBackground)
+                }
+
+                // Zoom: slider (needs the live view's focal length as feedback) and hold-to-zoom buttons
+                val focal = LiveView.focalMm
+                val range = zoomRange
+                val canSlide = focal > 0 && range != null
+                if (focal > 0) {
+                    val goal = seeker.target
+                    Text(
+                        "Zoom $focal mm (35 mm equivalent)" + if (goal != null) " \u2192 $goal mm" else "",
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                } else {
+                    Text(
+                        if (liveOn) "The zoom value appears once live view delivers frames." else "Turn live view on to see and set the zoom value.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                val shown = if (canSlide && (dragging || seeker.target != null)) sliderPos
+                    else if (canSlide) zoomPosition(focal, range!!.first, range.second) else 0f
+                Slider(
+                    value = shown,
+                    onValueChange = {
+                        dragging = true
+                        sliderPos = it
+                        seeker.target = focalAt(it, range!!.first, range.second)
+                    },
+                    onValueChangeFinished = { dragging = false },
+                    enabled = canSlide,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (range != null) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("${range.first} mm", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("${range.second} mm", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ZoomButton("<<", "wide-fast") { seeker.cancel() }
+                    ZoomButton("<", "wide-normal") { seeker.cancel() }
+                    Icon(ImageVector.vectorResource(R.drawable.zoom_icon), contentDescription = "Zoom", tint = MaterialTheme.colorScheme.onBackground, modifier = Modifier.size(40.dp))
+                    ZoomButton(">", "tele-normal") { seeker.cancel() }
+                    ZoomButton(">>", "tele-fast") { seeker.cancel() }
                 }
 
                 // Shutter
@@ -158,16 +262,6 @@ fun RemoteScreen(ctx: Context, contentPadding: PaddingValues, onLeave: () -> Uni
                 if (result.isNotEmpty()) Text(result, color = MaterialTheme.colorScheme.onBackground)
                 Text("The volume keys also release the shutter.", color = MaterialTheme.colorScheme.onSurfaceVariant)
 
-                // Zoom: held while pressed
-                Text("Zoom (hold)", color = MaterialTheme.colorScheme.onBackground, modifier = Modifier.padding(top = 12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    ZoomButton("Wide", ctx) { if (fastZoom) "wide-fast" else "wide-normal" }
-                    ZoomButton("Tele", ctx) { if (fastZoom) "tele-fast" else "tele-normal" }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Switch(checked = fastZoom, onCheckedChange = { fastZoom = it })
-                    Text("Fast zoom", color = MaterialTheme.colorScheme.onBackground)
-                }
 
                 TextButton(onClick = { showState = !showState }) { Text(if (showState) "Hide camera state" else "Show camera state") }
                 if (showState) {
@@ -186,25 +280,37 @@ fun RemoteScreen(ctx: Context, contentPadding: PaddingValues, onLeave: () -> Uni
     }
 }
 
-/** A button that zooms while it is held and stops the zoom when released. */
+/** Where the zoom slider wants to go and what the zoom is doing to get there. */
+private class ZoomSeeker {
+    var target by mutableStateOf<Int?>(null)
+    var moving: String? = null
+
+    /** A zoom button took over: forget the target without sending a stop (the button sends its own commands). */
+    fun cancel() {
+        target = null
+        moving = null
+    }
+}
+
+/** A button that zooms with [command] while it is held and stops the zoom when released. */
 @Composable
-private fun ZoomButton(label: String, ctx: Context, command: () -> String) {
+private fun ZoomButton(label: String, command: String, onPress: () -> Unit) {
     val scope = rememberCoroutineScope()
     Box(
         modifier = Modifier
-            .size(width = 120.dp, height = 56.dp)
-            .clip(RoundedCornerShape(28.dp))
+            .size(width = 58.dp, height = 52.dp)
+            .clip(RoundedCornerShape(26.dp))
             .background(MaterialTheme.colorScheme.secondary)
             .pointerInput(Unit) {
                 detectTapGestures(onPress = {
-                    val cmd = command()
-                    scope.launch(Dispatchers.IO) { sendCameraCommand(cmd) }
+                    onPress()
+                    scope.launch(Dispatchers.IO) { sendCameraCommand(command) }
                     tryAwaitRelease()
                     scope.launch(Dispatchers.IO) { sendCameraCommand("zoomstop") }
                 })
             },
         contentAlignment = Alignment.Center
     ) {
-        Text(label, color = MaterialTheme.colorScheme.onSecondary)
+        Text(label, fontSize = 4.5.em, color = MaterialTheme.colorScheme.onSecondary)
     }
 }
