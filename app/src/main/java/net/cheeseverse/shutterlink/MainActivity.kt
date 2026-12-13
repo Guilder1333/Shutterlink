@@ -65,6 +65,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.window.Dialog
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.CircularProgressIndicator
@@ -92,6 +93,7 @@ import java.util.UUID
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        initStateHolders()
         setContent {
             initBox(this);
         }
@@ -124,6 +126,35 @@ class MainActivity : ComponentActivity() {
 }
 
 //UI Below
+/** One selectable row of the connection choice dialog. */
+@Composable
+private fun ModeOption(value: Int, selected: Int, title: String, icon: Int, onSelect: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(if (selected == value) colors.primary else colors.secondary)
+            .clickable(onClick = onSelect)
+            .padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Icon(
+            imageVector = ImageVector.vectorResource(icon),
+            contentDescription = null,
+            tint = if (selected == value) colors.onPrimary else colors.onSecondary,
+            modifier = Modifier.size(48.dp)
+        )
+        Text(
+            title,
+            fontSize = 4.em,
+            color = if (selected == value) colors.onPrimary else colors.onSecondary,
+            modifier = Modifier.weight(1f)
+        )
+        RadioButton(selected = selected == value, onClick = onSelect)
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun initBox(ctx: Context) {
@@ -133,7 +164,7 @@ fun initBox(ctx: Context) {
     var downloading by remember { mutableStateOf(false)}
     var downloadProgress by remember { mutableStateOf(0.0f)}
     var connectionMethodSelected by remember { mutableStateOf(LinkState.phase != LinkPhase.Stopped || DownloadState.active) } //a running session survives rotation
-    var connectionToSelect by remember { mutableStateOf(if (LinkState.phase != LinkPhase.Stopped) 2 else 1) }
+    var connectionToSelect by remember { mutableStateOf(if (LinkState.phase != LinkPhase.Stopped) 2 else if (DownloadState.active && DownloadState.remote) 3 else 1) }
     var previewThumb by remember { mutableStateOf<String?>(null) } //thumbnail name of the picture being previewed
     var previewData by remember { mutableStateOf<PicturePreview?>(null) }
     var previewError by remember { mutableStateOf<String?>(null) }
@@ -177,7 +208,7 @@ fun initBox(ctx: Context) {
     }
     LaunchedEffect(DownloadState.connectionVersion) { totalPictures = numPicsOnCamera } //grid loads visible pages itself
     LaunchedEffect(DownloadState.active) { //the notification's Stop action ends the session from outside the screen
-        if (!DownloadState.active && connectionMethodSelected && connectionToSelect == 1) connectionMethodSelected = false
+        if (!DownloadState.active && connectionMethodSelected && connectionToSelect != 2) connectionMethodSelected = false
     }
     LaunchedEffect(LinkState.phase) { //the notification's Stop action ends the link from outside the screen
         if (LinkState.phase == LinkPhase.Stopped && connectionMethodSelected && connectionToSelect == 2) connectionMethodSelected = false
@@ -241,6 +272,13 @@ fun initBox(ctx: Context) {
         if (connectionMethodSelected && connectionToSelect == 2) {
             LinkScreen(ctx, contentPadding) { //leave background link mode: stop the link and return to the mode selection
                 stopLink(ctx)
+                connectionMethodSelected = false
+            }
+        }
+
+        if (connectionMethodSelected && connectionToSelect == 3) {
+            RemoteScreen(ctx, contentPadding) { //leave remote shutter mode: end the service, return to the mode selection
+                stopDownloadSession(ctx)
                 connectionMethodSelected = false
             }
         }
@@ -422,140 +460,27 @@ fun initBox(ctx: Context) {
 
         if (!connectionMethodSelected) {
             Dialog(onDismissRequest = { (ctx as? android.app.Activity)?.finish() }) { //back leaves the app
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(400.dp)
-                        .padding(16.dp),
-                    shape = RoundedCornerShape(16.dp),
-                ) {
-                    Row {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxHeight()
-                                .fillMaxWidth(0.5f)
-                                .clickable(
-                                    indication = null,
-                                    interactionSource = remember { MutableInteractionSource() }) {
-                                    connectionToSelect = 1
-                                }
-                                .background(if (connectionToSelect == 1) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary)
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxHeight(0.6f)
-                                    .fillMaxWidth(),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = ImageVector.vectorResource(R.drawable.downloadicon),
-                                    contentDescription = "Download Icon",
-                                    tint = if (connectionToSelect == 2) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSecondary
-                                )
-                            }
-                            Row {
-                                Box(
-                                    modifier = Modifier
-                                        .padding(6.dp)
-                                        .fillMaxWidth()
-                                ) {
-                                    Column {
-                                        Row {
-                                            Text(
-                                                "Download Images From Camera",
-                                                textAlign = TextAlign.Center,
-                                                fontSize = 4.em,
-                                                color = if (connectionToSelect == 2) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSecondary
-                                            )
-                                        }
-                                        Row(
-                                            horizontalArrangement = Arrangement.Center,
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) {
-                                            RadioButton(
-                                                selected = (connectionToSelect == 1),
-                                                onClick = { connectionToSelect = 1 }
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        Column(modifier = Modifier
-                            .fillMaxHeight()
-                            .clickable(
-                                indication = null,
-                                interactionSource = remember { MutableInteractionSource() }) {
-                                connectionToSelect = 2
-                            }
-                            .background(if (connectionToSelect == 2) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary)
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxHeight(0.6f)
-                                    .fillMaxWidth(),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = ImageVector.vectorResource(R.drawable.camera_transfer),
-                                    contentDescription = "Download Icon",
-                                    tint = if (connectionToSelect == 2) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSecondary
-                                )
-                            }
-                            Row {
-                                Box(
-                                    modifier = Modifier
-                                        .padding(6.dp)
-                                        .fillMaxWidth()
-                                ) {
-                                    Column {
-                                        Row {
-                                            Text(
-                                                "Create Background Link",
-                                                textAlign = TextAlign.Center,
-                                                fontSize = 4.em,
-                                                color = if (connectionToSelect == 2) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSecondary
-                                            )
-                                        }
-                                        Row(
-                                            horizontalArrangement = Arrangement.Center,
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) {
-                                            RadioButton(
-                                                selected = (connectionToSelect == 2),
-                                                onClick = { connectionToSelect = 2 })
-                                        }
-                                    }
-                                }
-                            }
+                Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Card(shape = RoundedCornerShape(16.dp)) {
+                        Column {
+                            ModeOption(1, connectionToSelect, "Download Images From Camera", R.drawable.downloadicon) { connectionToSelect = 1 }
+                            ModeOption(2, connectionToSelect, "Create Background Link", R.drawable.camera_transfer) { connectionToSelect = 2 }
+                            ModeOption(3, connectionToSelect, "Remote Shutter", R.drawable.remote_shutter) { connectionToSelect = 3 }
                         }
                     }
-                }
-                Row(
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.Bottom,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(450.dp)
-                ) {
-                    Button(onClick = {
-                        if (connectionToSelect == 1) {
-                            downloadScreen = "menu"
-                            if (ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                                notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-                            }
-                            startDownloadSession(ctx) //connects (and reconnects) to the camera in the background
-                        } else if (connectionToSelect == 2) {
-                            if (ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                                notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS) //only for the notification; the link works without it
-                            }
-                            startLink(ctx)
+                    Button(modifier = Modifier.align(Alignment.CenterHorizontally), onClick = {
+                        if (ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                            notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS) //only for the notification; the modes work without it
                         }
-
-                        connectionMethodSelected =
-                            true //runs regardless of the selected connection method
+                        when (connectionToSelect) {
+                            1 -> {
+                                downloadScreen = "menu"
+                                startDownloadSession(ctx) //connects (and reconnects) to the camera in the background
+                            }
+                            2 -> startLink(ctx)
+                            3 -> startDownloadSession(ctx, remote = true)
+                        }
+                        connectionMethodSelected = true
                     }) {
                         Text("Connect")
                     }

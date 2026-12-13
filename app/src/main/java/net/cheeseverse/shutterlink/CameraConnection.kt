@@ -71,7 +71,7 @@ suspend fun doKeepAlive() {
 //            }
             val text = url.readText()
             cameraMode = text.substring(text.indexOf("<cammode>") + 9, text.indexOf("</cammode>"))
-            println(cameraMode)
+            CameraStatus.update(text)
 //            con.disconnect();
             delay(500)
         } catch(e: Exception) {
@@ -85,7 +85,10 @@ suspend fun doKeepAlive() {
     }
 }
 
-suspend fun getCameraIntoPlaybackMode() {
+suspend fun getCameraIntoPlaybackMode() = getCameraIntoMode("playmode")
+
+/** Discovers and pairs with the camera and puts it into [mode] ("playmode" or "recmode"). */
+suspend fun getCameraIntoMode(mode: String) {
     GlobalScope.launch { ackDiscoveryPackets() } //Discover the camera
     while(cameraIPAddress == "") { delay(100) } //suspends, so the connection attempt can be cancelled
     println("Pairing and connecting")
@@ -102,7 +105,7 @@ suspend fun getCameraIntoPlaybackMode() {
         println("Second Request: " + con.responseMessage)
         con.disconnect();
 
-        url = URL("http://$cameraIPAddress:80/cam.cgi?mode=camcmd&value=playmode")
+        url = URL("http://$cameraIPAddress:80/cam.cgi?mode=camcmd&value=$mode")
         con = url.openConnection() as HttpURLConnection
         delay(250);
         println("Third Request: " + con.responseMessage)
@@ -725,6 +728,26 @@ suspend fun startReceiverSession(ctx: Context): Boolean {
         withContext(Dispatchers.IO) { readCameraName() }
     }
     return true
+}
+
+/** Sends a camera command (`camcmd`) and returns whether the camera acknowledged it. */
+fun sendCameraCommand(value: String): Boolean = try {
+    val con = URL("http://$cameraIPAddress:80/cam.cgi?mode=camcmd&value=$value").openConnection() as HttpURLConnection
+    con.connectTimeout = CAMERA_TIMEOUT_MS
+    con.readTimeout = CAMERA_TIMEOUT_MS
+    val reply = con.inputStream.bufferedReader().readText()
+    con.disconnect()
+    println("Camera command $value: $reply")
+    reply.contains("<result>ok</result>")
+} catch (e: Exception) {
+    println("Camera command $value failed: $e")
+    false
+}
+
+/** Switches the camera between record ("recmode") and playback ("playmode") if it is not there already. */
+fun switchCameraMode(target: String) {
+    val wanted = if (target == "recmode") "rec" else "play"
+    if (cameraMode != wanted) sendCameraCommand(target)
 }
 
 fun captureImage() {

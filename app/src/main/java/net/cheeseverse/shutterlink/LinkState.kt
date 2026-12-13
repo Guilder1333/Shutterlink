@@ -80,6 +80,19 @@ object LinkState {
 
 const val READY_MESSAGE = "Connected. Take a picture and it will be sent here."
 
+/**
+ * Creates the shared Compose state holders up front. They are created on first use, and if that
+ * happens on a background thread while a screen is composing, the screen fails with "Reading a state
+ * that was created after the snapshot was taken". Call before setContent.
+ */
+fun initStateHolders() {
+    LinkState.phase
+    DownloadState.active
+    CameraStatus.fields
+    LiveView.running
+    NetworkHint.clear()
+}
+
 private var linkJob: Job? = null
 
 /** Starts the background link: foreground service, receiver servers and the Wi-Fi supervisor. */

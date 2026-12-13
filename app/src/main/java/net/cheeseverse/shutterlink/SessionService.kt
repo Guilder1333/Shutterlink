@@ -76,6 +76,7 @@ class SessionService : Service() {
         if (DownloadState.active) {
             return when {
                 DownloadState.batchRunning -> "Downloading ${DownloadState.batchDone} of ${DownloadState.batchTotal}"
+                DownloadState.connected && DownloadState.remote -> "Remote shutter ready"
                 DownloadState.connected -> "Connected to camera ($numPicsOnCamera pictures)"
                 else -> NetworkHint.text ?: DownloadState.message
             }

@@ -22,6 +22,7 @@ import kotlinx.coroutines.launch
  */
 object DownloadState {
     var active by mutableStateOf(false) //the mode is on (service running)
+    var remote by mutableStateOf(false) //remote shutter (record mode) instead of picture download (play mode)
     var connected by mutableStateOf(false) //camera found, paired and its pictures counted
     var connectionVersion by mutableIntStateOf(0) //bumped on every (re)connect so screens refresh the picture count
     var message by mutableStateOf("")
@@ -33,14 +34,18 @@ object DownloadState {
 private var downloadJob: Job? = null
 
 /** Starts download mode: foreground service plus a supervisor that connects and reconnects to the camera. */
-fun startDownloadSession(ctx: Context) {
+fun startDownloadSession(ctx: Context, remote: Boolean = false) {
     val app = ctx.applicationContext
     downloadJob?.cancel()
+    DownloadState.remote = remote
     DownloadState.active = true
     DownloadState.connected = requestedPages >= 0 && cameraIPAddress.isNotEmpty() //may still be connected from before
     DownloadState.message = if (DownloadState.connected) "Connected to camera" else "Searching for camera..."
     ContextCompat.startForegroundService(app, Intent(app, SessionService::class.java))
-    downloadJob = GlobalScope.launch(Dispatchers.IO) { superviseDownload() }
+    downloadJob = GlobalScope.launch(Dispatchers.IO) {
+        if (DownloadState.connected) switchCameraMode(if (remote) "recmode" else "playmode") //already connected from the other mode
+        superviseDownload()
+    }
 }
 
 /** Ends the download session's service. The camera connection itself is left as it is. */
@@ -80,8 +85,14 @@ private suspend fun superviseDownload() = coroutineScope {
                     stopReceiver() //drop discovery sockets left from the previous connection
                     DownloadState.message = "Searching for camera..."
                     try {
-                        resetGallery()
-                        getAvailablePictures()
+                        if (DownloadState.remote) {
+                            getCameraIntoMode("recmode")
+                            requestedPages = 0 //marks the connection as established
+                            readCameraName()
+                        } else {
+                            resetGallery()
+                            getAvailablePictures()
+                        }
                         DownloadState.connectionVersion++
                         DownloadState.message = "Connected to camera"
                     } catch (e: Exception) {
@@ -96,5 +107,16 @@ private suspend fun superviseDownload() = coroutineScope {
             }
         }
         delay(2000)
+    }
+}
+
+/** Live camera state, parsed from the keep-alive's getstate reply (battery, remaining shots, ...). */
+object CameraStatus {
+    var fields by mutableStateOf<Map<String, String>>(emptyMap()); private set
+
+    fun update(xml: String) {
+        val parsed = Regex("<(\\w+)>([^<]*)</\\1>").findAll(xml).associate { it.groupValues[1] to it.groupValues[2] }
+        if (fields.isEmpty()) println("Camera state: $xml") //logged once, to see what this camera reports
+        if (parsed != fields) fields = parsed
     }
 }
