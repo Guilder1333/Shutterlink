@@ -7,7 +7,7 @@ I created this application to make the wireless functions of older Panasonic cam
 ## What can it do?
 - Browse every picture on the camera as thumbnails, and tap one to preview it in the app with its date, size and shooting details before downloading it.
 - Download a single picture or video, or batch-download everything taken on a day you pick in a calendar (pictures already on your phone are skipped).
-- Remote shutter: live view of the camera's viewfinder, an on-screen shutter button and hold-to-zoom, plus the battery and remaining shots. The volume keys also release the shutter.
+- Remote shutter: live view of the camera's viewfinder, an on-screen shutter button and a zoom slider with the current focal length, a live view quality choice, plus the battery and remaining shots. The volume keys also release the shutter.
 - Background link: the camera sends each picture to the phone as you take it. A screen shows the status, the progress of the picture being sent and everything received so far.
 - Keeps working with the screen off or the app in the background (a notification with a Stop button is shown), and reconnects by itself when the camera's Wi-Fi drops and comes back.
 
@@ -28,5 +28,15 @@ Yes. This project is in alpha, so it is not perfect.
 
 For troubleshooting purposes, logcat will give you a ton of information. If you are running into connection issues, give that a try.
 
-## May I help? What's the roadmap?
+## Roadmap
+Planned for the remote shutter, roughly in this order:
+- Measure what the live view quality setting changes (frame rate, camera heat and battery) and choose a good default.
+- Camera settings from the phone: aperture, ISO, shutter speed and exposure compensation. Reading them already works; changing them needs the matching camera requests worked out.
+- Tap on the live view to focus there.
+- Make the connection more robust: time out a camera that stops answering and say so, instead of staying on "connecting".
+- Tune the zoom slider (its distances are estimates) and test it on more cameras.
+
+Ideas, not planned yet: shooting modes such as video recording from the remote screen, and a faster way to reconnect to the camera's Wi-Fi.
+
+## May I help?
 Yes! PRs, logcat history, however you want to help. This project is really just for me to use my camera, but if you get some value out of it you're welcome to give back. My goal is to make my camera functional again, I don't think this project will ever completely replace the Image App. The sky is the limit and your vision is the future.

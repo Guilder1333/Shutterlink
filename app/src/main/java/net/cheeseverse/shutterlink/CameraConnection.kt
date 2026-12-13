@@ -744,6 +744,29 @@ fun sendCameraCommand(value: String): Boolean = try {
     false
 }
 
+/** The live view size the camera streams (`vga` or `qvga`), or null if it did not answer. */
+suspend fun readLiveViewSize(): String? = withContext(Dispatchers.IO) {
+    try {
+        val con = URL("http://$cameraIPAddress:80/cam.cgi?mode=getsetting&type=liveviewsize").openConnection() as HttpURLConnection
+        con.connectTimeout = CAMERA_TIMEOUT_MS
+        con.readTimeout = CAMERA_TIMEOUT_MS
+        val reply = con.inputStream.bufferedReader().readText().also { con.disconnect() }
+        Regex("liveviewsize=\"(\\w+)\"").find(reply)?.groupValues?.get(1)
+    } catch (e: Exception) { null }
+}
+
+/** Sets the live view size (`vga` or `qvga`); the camera takes effect on the next stream. Returns whether it accepted. */
+suspend fun setLiveViewSize(size: String): Boolean = withContext(Dispatchers.IO) {
+    try {
+        val con = URL("http://$cameraIPAddress:80/cam.cgi?mode=setsetting&type=liveviewsize&value=$size").openConnection() as HttpURLConnection
+        con.connectTimeout = CAMERA_TIMEOUT_MS
+        con.readTimeout = CAMERA_TIMEOUT_MS
+        val reply = con.inputStream.bufferedReader().readText().also { con.disconnect() }
+        println("Live view size $size: $reply")
+        reply.contains("<result>ok</result>")
+    } catch (e: Exception) { println("Live view size $size failed: $e"); false }
+}
+
 /**
  * The lens's focal length range in 35 mm equivalent mm, from `getinfo&type=lens` (fields 8 and 9:
  * maximum then minimum; the maximum doubles in the camera's extended zoom mode). Null if unavailable.

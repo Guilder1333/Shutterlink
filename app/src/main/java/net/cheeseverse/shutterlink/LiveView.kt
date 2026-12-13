@@ -49,7 +49,7 @@ object LiveView {
         frame = null
         focalMm = 0
         status = ""
-        GlobalScope.launch(Dispatchers.IO) { request("stopstream", "") }
+        if (cameraIPAddress.isNotEmpty()) GlobalScope.launch(Dispatchers.IO) { request("stopstream", "") }
     }
 
     private fun request(mode: String, value: String): String? = try {

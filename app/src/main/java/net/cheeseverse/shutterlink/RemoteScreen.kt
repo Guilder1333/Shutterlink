@@ -20,10 +20,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import kotlin.math.abs
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.ui.layout.ContentScale
@@ -70,7 +72,10 @@ fun RemoteScreen(ctx: Context, contentPadding: PaddingValues, onLeave: () -> Uni
     BackHandler { onLeave() }
 
     var liveOn by remember { mutableStateOf(true) }
-    LaunchedEffect(connected, liveOn) { //the camera may still be in playback mode from the other mode
+    var liveRestart by remember { mutableIntStateOf(0) } //changes to restart the stream, e.g. after a size change
+    var liveSize by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(connected) { if (connected) liveSize = readLiveViewSize() }
+    LaunchedEffect(connected, liveOn, liveRestart) { //the camera may still be in playback mode from the other mode
         if (connected) withContext(Dispatchers.IO) { switchCameraMode("recmode") }
         if (connected && liveOn) LiveView.start() else LiveView.stop()
     }
@@ -194,6 +199,23 @@ fun RemoteScreen(ctx: Context, contentPadding: PaddingValues, onLeave: () -> Uni
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Switch(checked = liveOn, onCheckedChange = { liveOn = it })
                     Text("Live view", color = MaterialTheme.colorScheme.onBackground)
+                }
+                if (liveSize != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Quality", color = MaterialTheme.colorScheme.onBackground)
+                        for ((value, label) in listOf("qvga" to "Low (320x240)", "vga" to "Standard (640x480)")) {
+                            FilterChip(
+                                selected = liveSize == value,
+                                onClick = {
+                                    if (liveSize != value) scope.launch {
+                                        if (setLiveViewSize(value)) { liveSize = value; liveRestart++ }
+                                        else result = "The camera did not accept the live view quality"
+                                    }
+                                },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
                 }
 
                 // Zoom: slider (needs the live view's focal length as feedback) and hold-to-zoom buttons
