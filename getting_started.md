@@ -49,6 +49,8 @@ The camera is now connected. The menu offers two things:
 
 Back returns to the previous screen: from the picture grid to the menu, from the menu to the connection choice, and from there it closes the app.
 
+While this mode is on, Shutterlink runs as a foreground service and shows a notification ("Connected to camera", or the progress of a batch). That keeps the connection and a running batch going when you switch apps or the phone's screen turns off. Android asks once for permission to show notifications; the app works without it, you just won't see the notification. If the camera or its Wi-Fi drops, for example because the camera went to sleep, the app reconnects by itself once the phone is back on the camera's Wi-Fi. Use the Stop button in the notification, or Back to the connection choice, to end the service.
+
 ## Remote Shutter Control
 In the image download mode, you can press either the volume up or volume down button to trigger a shutter release.
 
@@ -98,7 +100,7 @@ On your phone, select "Create Background Link" and click "Connect"
 
 <img src="menu-screenshots/mode-select-2.png" width="400">
 
-Your phone will display "Searching for Camera" until it finds the camera, at which point it will attempt to pair. Until the app starts announcing itself the camera may say you need to open the Image App; that is normal. Keep Shutterlink open in the foreground for the whole session, since the connection stops when the app does. When you see "Connection Successful," check the camera to confirm the image settings. It may be several seconds until the camera recognizes the connection. Eventually, the camera will display this screen:
+The app shows a status screen. It displays "Searching for camera" until it finds the camera, at which point it will attempt to pair. Until the app starts announcing itself the camera may say you need to open the Image App; that is normal. Keep Shutterlink open in the foreground for the whole session, since the connection stops when the app does. When you see "Connection Successful," check the camera to confirm the image settings. It may be several seconds until the camera recognizes the connection. Eventually, the camera will display this screen:
 
 <img src="menu-screenshots/select-destination.jpg" width="400">
 
@@ -108,7 +110,11 @@ Select "Shutterlink," and wait a second until the camera displays a screen like 
 
 Now, you can either change the image settings or leave them as-is. By default, the camera will send a half-resolution copy of the images you take. You can change this to send anything from 640x480 images to full-size originals. Medium quality typically provides good results without taking a long time to send images. Once you have the settings set the way you like them, click "Set."
 
-The camera is now connected. When you take a picture, a copy will automatically transfer to your gallery, in `DCIM/Shutterlink Live Transfer`. Press Back in the app to leave this mode; you can then press Connect again to restart the link.
+The camera is now connected. When you take a picture, a copy will automatically transfer to your gallery, under the camera's own file name (for example `P1110078.JPG`) in a folder named after the camera model in `DCIM`. If the camera's model name can't be read the folder is called `Lumix`.
+
+The screen shows a progress bar for the picture being sent and a grid of everything received in this session. Tap a picture to see it full screen with its details (received time, size, when it was taken and the camera settings), or press "Open" to view it in your gallery app. A transfer that fails is shown as a red tile and its partial file is removed. If a picture with the same name already exists on the phone, for example after a card swap restarted the numbering, the new one is saved as a separate copy and marked.
+
+Like the viewing mode, the link keeps running as a foreground service with a notification (showing the status and how many pictures arrived) while the app is in the background or the screen is off, and it restarts discovery by itself if the Wi-Fi drops and comes back. Press the Stop link button, Back, or the Stop button in the notification to end it; you can then press Connect again to restart it.
 
 ---
 ## Subsequent connections
@@ -122,6 +128,7 @@ Then choose the connection from your connection history. In this picture, the au
 
 ---
 ## Troubleshooting
+* **The app says the phone is on a different Wi-Fi network.** Android likes to jump to a network with internet, and the camera's has none. Press "Open Wi-Fi settings" in the app and select the camera's network again. On many phones you can tell Android to stay connected to it.
 * **The phone must be on the camera's Wi-Fi.** If the app says "No Wi-Fi connection found", join the camera's network (for example `FZ85-xxxxxx`) and try again. It is fine for mobile data to stay on; Shutterlink sends its announcements over the camera's Wi-Fi.
 * **The camera says to open the Image App and never lists Shutterlink.** Make sure the camera is waiting in the "Send Images While Recording" flow and press Connect on "Create Background Link" in the app. If that still fails, collect logcat (`adb logcat -s System.out`); the lines starting with "SSDP" show what the camera and phone exchanged.
 * **Picking a date is slow or the count looks wrong.** The camera is asked for dates one picture at a time, so this can take a few seconds. If you changed the camera's clock, pictures taken before the change may not be in date order and a date can be missed.
