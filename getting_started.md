@@ -43,7 +43,11 @@ On your phone, select "Download Images from Camera" and click "Connect".
 
 At this point, the camera should briefly flash "Under remote control" and image thumbnails will appear on the screen.
 
-The camera is now connected. To download an image, tap on it.
+The camera is now connected. The menu offers two things:
+* **Preview** opens the thumbnail grid. Tap a picture to open it full screen: the app fetches a temporary, smaller copy and shows when it was taken, the original's size and, where the camera supplies them, the camera settings (exposure, aperture, ISO, focal length) and dimensions. Press "Download" there to save the original to your gallery (in a folder named after the camera model under `DCIM`), or "Close" to go back. Long-press a thumbnail to download it right away without previewing.
+* **Batch transfer** lets you pick a day in the calendar and press "Download pictures from <date>". The app counts the pictures from that day and asks you to confirm; pictures already on your phone are skipped. "Today" and "Last 2, 3 or 7 days" are shortcuts below the calendar. You can cancel a running batch with the Cancel button or the Back gesture.
+
+Back returns to the previous screen: from the picture grid to the menu, from the menu to the connection choice, and from there it closes the app.
 
 ## Remote Shutter Control
 In the image download mode, you can press either the volume up or volume down button to trigger a shutter release.
@@ -94,7 +98,7 @@ On your phone, select "Create Background Link" and click "Connect"
 
 <img src="menu-screenshots/mode-select-2.png" width="400">
 
-Your phone will display "Searching for Camera" until it finds the camera, at which point it will attempt to pair. When you see "Connection Successful," check the camera to confirm the image settings. It may be several seconds until the camera recognizes the connection. Eventually, the camera will display this screen:
+Your phone will display "Searching for Camera" until it finds the camera, at which point it will attempt to pair. Until the app starts announcing itself the camera may say you need to open the Image App; that is normal. Keep Shutterlink open in the foreground for the whole session, since the connection stops when the app does. When you see "Connection Successful," check the camera to confirm the image settings. It may be several seconds until the camera recognizes the connection. Eventually, the camera will display this screen:
 
 <img src="menu-screenshots/select-destination.jpg" width="400">
 
@@ -104,7 +108,7 @@ Select "Shutterlink," and wait a second until the camera displays a screen like 
 
 Now, you can either change the image settings or leave them as-is. By default, the camera will send a half-resolution copy of the images you take. You can change this to send anything from 640x480 images to full-size originals. Medium quality typically provides good results without taking a long time to send images. Once you have the settings set the way you like them, click "Set."
 
-The camera is now connected. When you take a picture, a copy will automatically transfer to your gallery.
+The camera is now connected. When you take a picture, a copy will automatically transfer to your gallery, in `DCIM/Shutterlink Live Transfer`. Press Back in the app to leave this mode; you can then press Connect again to restart the link.
 
 ---
 ## Subsequent connections
@@ -115,3 +119,9 @@ The pairing processes above can be done at any time, but the camera will save th
 Then choose the connection from your connection history. In this picture, the auto-send connection is on top and the remote view connection is the bottom one. You can also save these connections as favorites in order to put them in the favorites menu. Once you select one of these options, the camera will display "Connecting....," at which point you can open the app and connect to the camera's hotspot.
 
 <img src="menu-screenshots/choose-previous.jpg" width="400" alt="Camera says connected">
+
+---
+## Troubleshooting
+* **The phone must be on the camera's Wi-Fi.** If the app says "No Wi-Fi connection found", join the camera's network (for example `FZ85-xxxxxx`) and try again. It is fine for mobile data to stay on; Shutterlink sends its announcements over the camera's Wi-Fi.
+* **The camera says to open the Image App and never lists Shutterlink.** Make sure the camera is waiting in the "Send Images While Recording" flow and press Connect on "Create Background Link" in the app. If that still fails, collect logcat (`adb logcat -s System.out`); the lines starting with "SSDP" show what the camera and phone exchanged.
+* **Picking a date is slow or the count looks wrong.** The camera is asked for dates one picture at a time, so this can take a few seconds. If you changed the camera's clock, pictures taken before the change may not be in date order and a date can be missed.

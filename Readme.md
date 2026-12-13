@@ -4,8 +4,14 @@ An open-source Android app to connect to Panasonic Lumix cameras. This project i
 ## Why?
 I created this application to make the wireless functions of older Panasonic cameras compatible with newer versions of Android. I got tired of moving my pictures with an SD card reader, and it felt like a shame to keep doing this when the camera has WiFi functionality. Shutterlink supports both viewing the camera contents and auto-downloading images as you take them.
 
+## What can it do?
+- Browse every picture on the camera as thumbnails, and tap one to preview it in the app with its date, size and shooting details before downloading it.
+- Download a single picture or video, or batch-download everything taken on a day you pick in a calendar (pictures already on your phone are skipped).
+- Fire the camera's shutter with the phone's volume keys.
+- Background link: the camera sends each picture to the phone as you take it.
+
 ## Does it Work With my Camera?
-I don't know. I developed it for my G85 and GM1, so to the best of my knowledge those both work. I don't know how well other models will work; if you have a camera and are willing to test it, I would love to know what works and what doesn't.
+I don't know. I developed it for my G85 and GM1, so to the best of my knowledge those both work. The DC-FZ85 has also been tried and works for both viewing/downloading and background link. I don't know how well other models will work; if you have a camera and are willing to test it, I would love to know what works and what doesn't.
 
 ## How do I use it?
 I made a simple guide to setting up your camera [Here](getting_started.md)
@@ -17,7 +23,8 @@ Yes. This project is in alpha, so it is not perfect.
 - Trying to download an image after your phone disconnects from the camera will cause a crash.
 - Thumbnails are slow to load from some cameras, but this is probably a hardware limitation.
 - Requesting an old page before the current one is finished loading will result in slow loads and the remaining results being appended to the older page of content.
-- Changing the screen orientation will result in the UI being redrawn but the connection is still active. The app needs to be restarted if this happens.
+- Changing the screen orientation will result in the UI being redrawn but the connection is still active. In background link mode you can press Connect again to restart it.
+- Some cameras (the DC-FZ85, for example) do not report picture dates in their file list. Shutterlink asks for each picture's date separately, so picking a date can take a few seconds.
 
 For troubleshooting purposes, logcat will give you a ton of information. If you are running into connection issues, give that a try.
 
