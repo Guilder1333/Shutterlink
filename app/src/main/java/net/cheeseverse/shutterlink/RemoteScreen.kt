@@ -4,7 +4,6 @@ import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -91,13 +90,6 @@ fun RemoteScreen(ctx: Context, contentPadding: PaddingValues, onLeave: () -> Uni
                     fields["cammode"]?.let { "Mode $it" }
                 ).joinToString("   ")
                 if (summary.isNotEmpty()) Text(summary, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                fields["temperature"]?.let { temperature ->
-                    val warm = temperature != "low" //the camera reports low / normal / high style levels
-                    Text(
-                        "Camera temperature: $temperature" + if (warm) " - consider pausing live view" else "",
-                        color = if (warm) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
 
                 // Live view
                 Box(
@@ -117,22 +109,6 @@ fun RemoteScreen(ctx: Context, contentPadding: PaddingValues, onLeave: () -> Uni
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Switch(checked = liveOn, onCheckedChange = { liveOn = it })
                     Text("Live view", color = MaterialTheme.colorScheme.onBackground)
-                }
-                if (liveOn) {
-                    Text("Frame rate limit", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        listOf("Max" to 0L, "15 fps" to 67L, "10 fps" to 100L, "5 fps" to 200L, "2 fps" to 500L, "Every 2 s" to 2000L).forEach { (label, ms) ->
-                            if (LiveView.intervalMs == ms) Button(onClick = { LiveView.intervalMs = ms }) { Text(label) }
-                            else OutlinedButton(onClick = { LiveView.intervalMs = ms }) { Text(label) }
-                        }
-                    }
-                    Text(
-                        "A limit saves the phone's battery. \"Every 2 s\" also stops the camera's stream between frames, so the camera works less too.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center
-                    )
                 }
 
                 // Shutter

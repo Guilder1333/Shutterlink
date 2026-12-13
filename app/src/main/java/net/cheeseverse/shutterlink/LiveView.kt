@@ -25,16 +25,6 @@ object LiveView {
     var status by mutableStateOf(""); private set
     var running by mutableStateOf(false); private set
 
-    /**
-     * Minimum time between shown frames; 0 = every frame the camera sends. Frames that arrive sooner
-     * are dropped before decoding, which saves the phone's CPU but not the camera's: the camera keeps
-     * encoding at its own rate. From [REST_FROM_MS] on the stream is stopped between frames so the
-     * camera rests too.
-     */
-    var intervalMs by mutableStateOf(100L)
-
-    const val REST_FROM_MS = 1000L
-
     private const val PORT = 49199
     private var job: Job? = null
     private var socket: java.net.DatagramSocket? = null
@@ -83,7 +73,6 @@ object LiveView {
         try {
             val reply = request("startstream", PORT.toString())
             println("Live view startstream: $reply")
-            var lastShown = 0L
             while (currentCoroutineContext().isActive) {
                 val packet = java.net.DatagramPacket(buf, buf.size)
                 try {
@@ -98,24 +87,12 @@ object LiveView {
                     val head = buf.take(minOf(48, packet.length)).joinToString(" ") { "%02x".format(it) }
                     println("Live view packet #$packets: ${packet.length} bytes, head: $head")
                 }
-                val now = System.currentTimeMillis()
-                if (intervalMs > 0 && now - lastShown < intervalMs) continue //too soon, skip without decoding
                 val start = findJpegStart(buf, packet.length)
                 if (start < 0) { if (failures++ < 5) println("Live view: no JPEG start in a ${packet.length} byte packet"); continue }
                 val bitmap = BitmapFactory.decodeByteArray(buf, start, packet.length - start)
                 if (bitmap == null) { if (failures++ < 5) println("Live view: undecodable frame, JPEG at $start of ${packet.length}"); continue }
                 frame = bitmap.asImageBitmap()
                 status = ""
-                lastShown = System.currentTimeMillis()
-                if (intervalMs >= REST_FROM_MS) { //let the camera stop encoding until the next frame is due
-                    request("stopstream", "")
-                    var rest = intervalMs - (lastShown - now)
-                    while (rest > 0 && intervalMs >= REST_FROM_MS && currentCoroutineContext().isActive) {
-                        kotlinx.coroutines.delay(minOf(rest, 200L))
-                        rest -= 200L
-                    }
-                    request("startstream", PORT.toString())
-                }
             }
         } catch (e: Exception) {
             if (running) println("Live view stopped: $e")
