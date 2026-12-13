@@ -7,7 +7,7 @@ I created this application to make the wireless functions of older Panasonic cam
 ## What can it do?
 - Browse every picture on the camera as thumbnails, and tap one to preview it in the app with its date, size and shooting details before downloading it.
 - Download a single picture or video, or batch-download everything taken on a day you pick in a calendar (pictures already on your phone are skipped).
-- Fire the camera's shutter with the phone's volume keys.
+- Remote shutter: live view of the camera's viewfinder, an on-screen shutter button and hold-to-zoom, plus the battery and remaining shots. The volume keys also release the shutter.
 - Background link: the camera sends each picture to the phone as you take it. A screen shows the status, the progress of the picture being sent and everything received so far.
 - Keeps working with the screen off or the app in the background (a notification with a Stop button is shown), and reconnects by itself when the camera's Wi-Fi drops and comes back.
 

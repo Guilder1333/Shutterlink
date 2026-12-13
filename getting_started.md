@@ -2,8 +2,9 @@
 Shutterlink uses a similar connection process to the official Panasonic app, however you may no longer have access to the original manual that came with your camera.
 Panasonic actually provides free copies of most manuals, but for convenience I've created this guide.
 
-Shutterlink supports two different connection methods: remote view and background connection.
+Shutterlink supports three different connection methods: remote view, remote shutter and background connection.
 * Remote view allows you to see and download the images stored on the camera.
+* Remote shutter shows the camera's live view on your phone and lets you release the shutter and zoom.
 * Background connection allows you to use the auto-send functionality of the  
 camera to download images as you take them. You can optinally choose to send  
 lower-quality images for sharing on social media.
@@ -51,8 +52,20 @@ Back returns to the previous screen: from the picture grid to the menu, from the
 
 While this mode is on, Shutterlink runs as a foreground service and shows a notification ("Connected to camera", or the progress of a batch). That keeps the connection and a running batch going when you switch apps or the phone's screen turns off. Android asks once for permission to show notifications; the app works without it, you just won't see the notification. If the camera or its Wi-Fi drops, for example because the camera went to sleep, the app reconnects by itself once the phone is back on the camera's Wi-Fi. Use the Stop button in the notification, or Back to the connection choice, to end the service.
 
-## Remote Shutter Control
-In the image download mode, you can press either the volume up or volume down button to trigger a shutter release.
+## Quick shutter release
+In the image download mode, you can press either the volume up or volume down button to trigger a shutter release. For a proper remote with live view, use the remote shutter mode below.
+
+---
+## Remote shutter and live view
+Connect exactly as for viewing stored images: on the camera choose "New Connection" and "Remote Shooting and View", then join the camera's Wi-Fi from the phone. In Shutterlink choose "Remote Shutter" and click "Connect". The camera is switched to recording mode.
+
+The Remote screen shows:
+* **Live view** of what the camera sees. It starts by itself and can be turned off with the "Live view" switch under the picture, which saves battery on both the camera and the phone. The camera sends frames at its own rate; the app has no control over it.
+* **Shutter** button, which releases the shutter. The volume keys do the same.
+* **Zoom**: hold "Wide" or "Tele" to zoom while you keep pressing; the zoom stops when you let go. "Fast zoom" uses the camera's faster speed. Zooming works by holding a direction, it does not jump to a given value.
+* **Battery and remaining shots** (as far as the camera reports them). "Show camera state" lists everything the camera reports, including its temperature level.
+
+The notification and automatic reconnect described for the viewing mode apply here too. "Disconnect" or Back returns to the connection choice. If you switch between remote shutter and viewing without disconnecting from the camera, the app puts the camera into the right mode for you.
 
 ---
 ## Automatically Send Images as you Take Them
