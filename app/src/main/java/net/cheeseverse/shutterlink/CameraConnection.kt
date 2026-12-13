@@ -744,6 +744,22 @@ fun sendCameraCommand(value: String): Boolean = try {
     false
 }
 
+/**
+ * The lens's focal length range in 35 mm equivalent mm, from `getinfo&type=lens` (fields 8 and 9:
+ * maximum then minimum; the maximum doubles in the camera's extended zoom mode). Null if unavailable.
+ */
+suspend fun readZoomRange(): Pair<Int, Int>? = withContext(Dispatchers.IO) {
+    try {
+        val con = URL("http://$cameraIPAddress:80/cam.cgi?mode=getinfo&type=lens").openConnection() as HttpURLConnection
+        con.connectTimeout = CAMERA_TIMEOUT_MS
+        con.readTimeout = CAMERA_TIMEOUT_MS
+        val fields = con.inputStream.bufferedReader().readText().trim().also { con.disconnect() }.split(',')
+        val max = fields.getOrNull(7)?.toIntOrNull()
+        val min = fields.getOrNull(8)?.toIntOrNull()
+        if (min != null && max != null && min in 1 until max) min to max else null
+    } catch (e: Exception) { null }
+}
+
 /** Switches the camera between record ("recmode") and playback ("playmode") if it is not there already. */
 fun switchCameraMode(target: String) {
     val wanted = if (target == "recmode") "rec" else "play"

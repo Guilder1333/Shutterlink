@@ -67,6 +67,13 @@ fun RemoteScreen(ctx: Context, contentPadding: PaddingValues, onLeave: () -> Uni
         if (connected && liveOn) LiveView.start() else LiveView.stop()
     }
     DisposableEffect(Unit) { onDispose { LiveView.stop() } }
+    var zoomRange by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    LaunchedEffect(connected) { //the maximum changes when the camera's extended zoom mode is switched
+        while (connected) {
+            readZoomRange()?.let { zoomRange = it }
+            kotlinx.coroutines.delay(5000)
+        }
+    }
 
     Surface(modifier = Modifier.fillMaxSize().zIndex(5f), color = MaterialTheme.colorScheme.background) {
         Column(
@@ -105,6 +112,23 @@ fun RemoteScreen(ctx: Context, contentPadding: PaddingValues, onLeave: () -> Uni
                             color = Color.White, textAlign = TextAlign.Center
                         )
                     }
+                }
+                val focal = LiveView.focalMm
+                val range = zoomRange
+                if (focal > 0) {
+                    Text("Zoom $focal mm (35 mm equivalent)", color = MaterialTheme.colorScheme.onBackground)
+                    if (range != null) { //logarithmic: each doubling of the focal length is the same distance
+                        val position = (kotlin.math.ln(focal.toFloat() / range.first) / kotlin.math.ln(range.second.toFloat() / range.first)).coerceIn(0f, 1f)
+                        LinearProgressIndicator(progress = { position }, modifier = Modifier.fillMaxWidth())
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("${range.first} mm", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("${range.second} mm", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                } else if (liveOn) {
+                    Text("The zoom value appears once live view delivers frames.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    Text("Turn live view on to see the zoom value.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Switch(checked = liveOn, onCheckedChange = { liveOn = it })
