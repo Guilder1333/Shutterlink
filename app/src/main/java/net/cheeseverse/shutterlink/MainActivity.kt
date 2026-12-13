@@ -7,6 +7,8 @@ import android.provider.Settings
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -130,20 +132,20 @@ fun initBox(ctx: Context) {
     var connectionProgressText by remember { mutableStateOf("Searching for Camera")}
     var downloading by remember { mutableStateOf(false)}
     var downloadProgress by remember { mutableStateOf(0.0f)}
-    var connectionMethodSelected by remember { mutableStateOf(false)}
-    var connectionToSelect by remember { mutableStateOf(1)}
+    var connectionMethodSelected by remember { mutableStateOf(LinkState.phase != LinkPhase.Stopped || DownloadState.active) } //a running session survives rotation
+    var connectionToSelect by remember { mutableStateOf(if (LinkState.phase != LinkPhase.Stopped) 2 else 1) }
     var previewThumb by remember { mutableStateOf<String?>(null) } //thumbnail name of the picture being previewed
     var previewData by remember { mutableStateOf<PicturePreview?>(null) }
     var previewError by remember { mutableStateOf<String?>(null) }
     var downloadScreen by remember { mutableStateOf("menu") } //"menu" or "preview" in download mode
-    var cameraReady by remember { mutableStateOf(requestedPages >= 0) }
+    val cameraReady = DownloadState.connected
     var batchBusyText by remember { mutableStateOf<String?>(null) } //shown while counting pictures
     var batchPeriod by remember { mutableStateOf("") } //e.g. "today", "on 2026-11-16"
     var batchSkipped by remember { mutableStateOf(0) }
     var batchPending by remember { mutableStateOf<List<CameraPicture>?>(null) } //awaiting confirmation
-    var batchRunning by remember { mutableStateOf(false) }
-    var batchDone by remember { mutableStateOf(0) }
-    var batchTotal by remember { mutableStateOf(0) }
+    var batchRunning by DownloadState::batchRunning //shared with the notification and wake lock
+    var batchDone by DownloadState::batchDone
+    var batchTotal by DownloadState::batchTotal
     var batchJob by remember { mutableStateOf<Job?>(null) }
     var batchResult by remember { mutableStateOf<String?>(null) }
     val lookupBatch: (String, suspend () -> List<CameraPicture>) -> Unit = { period, lookup ->
@@ -173,6 +175,14 @@ fun initBox(ctx: Context) {
             previewError = "Unable to load the preview: ${e.message ?: e}"
         }
     }
+    LaunchedEffect(DownloadState.connectionVersion) { totalPictures = numPicsOnCamera } //grid loads visible pages itself
+    LaunchedEffect(DownloadState.active) { //the notification's Stop action ends the session from outside the screen
+        if (!DownloadState.active && connectionMethodSelected && connectionToSelect == 1) connectionMethodSelected = false
+    }
+    LaunchedEffect(LinkState.phase) { //the notification's Stop action ends the link from outside the screen
+        if (LinkState.phase == LinkPhase.Stopped && connectionMethodSelected && connectionToSelect == 2) connectionMethodSelected = false
+    }
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     val datePickerState = rememberDatePickerState(
         initialSelectedDateMillis = LocalDate.now().atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli(),
         selectableDates = object : SelectableDates {
@@ -229,21 +239,9 @@ fun initBox(ctx: Context) {
         }
 
         if (connectionMethodSelected && connectionToSelect == 2) {
-            BackHandler { //leave background link mode: close its servers and return to the mode selection
-                stopReceiver()
-                connectionProgressVisible = false
+            LinkScreen(ctx, contentPadding) { //leave background link mode: stop the link and return to the mode selection
+                stopLink(ctx)
                 connectionMethodSelected = false
-            }
-            Box(modifier = Modifier.fillMaxSize().zIndex(1f).padding(contentPadding).padding(32.dp), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("Background link", fontSize = 5.em, color = MaterialTheme.colorScheme.onBackground)
-                    Text(connectionProgressText, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onBackground)
-                    Text(
-                        "Pictures sent from the camera are saved to DCIM/Shutterlink Live Transfer.",
-                        textAlign = TextAlign.Center,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
             }
         }
 
@@ -295,7 +293,10 @@ fun initBox(ctx: Context) {
         }
 
         if (inDownloadMenu && batchBusyText == null && batchPending == null && !batchRunning && batchResult == null) {
-            BackHandler { connectionMethodSelected = false } //back returns to the mode selection
+            BackHandler { //back returns to the mode selection; the service ends, the connection itself stays
+                stopDownloadSession(ctx)
+                connectionMethodSelected = false
+            }
             Surface(modifier = Modifier.fillMaxSize().zIndex(5f), color = MaterialTheme.colorScheme.background) {
                 Column(
                     modifier = Modifier
@@ -305,7 +306,11 @@ fun initBox(ctx: Context) {
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (!cameraReady) {
-                        Text("Connecting to camera...", color = MaterialTheme.colorScheme.onBackground)
+                        Text(DownloadState.message.ifEmpty { "Connecting to camera..." }, color = MaterialTheme.colorScheme.onBackground)
+                        NetworkHint.text?.let { hint ->
+                            Text(hint, color = MaterialTheme.colorScheme.error)
+                            Button(onClick = { openWifiPanel(ctx) }, modifier = Modifier.fillMaxWidth()) { Text("Open Wi-Fi settings") }
+                        }
                     }
                     Button(
                         onClick = { downloadScreen = "preview" },
@@ -538,24 +543,15 @@ fun initBox(ctx: Context) {
                     Button(onClick = {
                         if (connectionToSelect == 1) {
                             downloadScreen = "menu"
-                            if (requestedPages < 0) {
-                                GlobalScope.launch { //connect, then request the newest page so we don't have a blank page
-                                    resetGallery()
-                                    getAvailablePictures()
-                                    totalPictures = numPicsOnCamera //grid then loads visible pages itself
-                                    cameraReady = true
-                                }
+                            if (ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                                notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
                             }
+                            startDownloadSession(ctx) //connects (and reconnects) to the camera in the background
                         } else if (connectionToSelect == 2) {
-                            GlobalScope.launch {
-                                connectionProgressVisible = true
-                                val ok = registerAsReceiver(
-                                    ctx,
-                                    { txt: String -> connectionProgressText = txt },
-                                    { dwn -> downloading = dwn },
-                                    { dp -> downloadProgress = dp })
-                                if (ok) connectionProgressText = "Connection Successful"
+                            if (ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                                notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS) //only for the notification; the link works without it
                             }
+                            startLink(ctx)
                         }
 
                         connectionMethodSelected =

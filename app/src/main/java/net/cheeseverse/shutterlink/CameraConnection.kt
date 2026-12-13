@@ -35,6 +35,8 @@ var requestedPages = -1;
 var picReceiverConnectionStage = 0;
 var deviceIPAddress = ""
 var cameraIPAddress = ""
+/** Subnet prefix of the network the camera was last found on; the camera's own hotspot is 192.168.54.x. */
+var cameraSubnet = "192.168.54."
 val imagesPerRequest = 21
 var deviceUUID = "4D454930-0100-1000-8001-"
 var cameraMode = ""
@@ -85,7 +87,7 @@ suspend fun doKeepAlive() {
 
 suspend fun getCameraIntoPlaybackMode() {
     GlobalScope.launch { ackDiscoveryPackets() } //Discover the camera
-    while(cameraIPAddress == "") {}
+    while(cameraIPAddress == "") { delay(100) } //suspends, so the connection attempt can be cancelled
     println("Pairing and connecting")
     withContext(Dispatchers.IO) {
         var url = URL("http://$cameraIPAddress:80/cam.cgi?mode=accctrl&type=req_acc&value=0&value2=Shutterlink")
@@ -381,17 +383,23 @@ suspend fun ackDiscoveryPackets() {
             gotRequest = true;
             println("Got an OK from the camera")
             cameraIPAddress = receivedPacket.address.hostAddress!!
+            cameraSubnet = cameraIPAddress.substringBeforeLast('.') + "."
         }
     }
     runCatching { if (wifiInterface != null) listenSocket.leaveGroup(java.net.InetSocketAddress(group, 1900), wifiInterface) else listenSocket.leaveGroup(group) }
 }
 
 fun getContentLengthFromStream(ins: InputStream): Int {
+    fun next(): Byte {
+        val b = ins.read()
+        if (b < 0) throw java.io.EOFException("connection closed in the middle of a transfer")
+        return b.toByte()
+    }
     var buf: List<Byte> = List<Byte>(0) {'a'.code.toByte()}
-    buf += ins.read().toByte()
-    buf += ins.read().toByte()
+    buf += next()
+    buf += next()
     while(buf[buf.size-2] != '\r'.code.toByte() && buf[buf.size-1] != '\n'.code.toByte()) {
-        buf += ins.read().toByte()
+        buf += next()
     }
     return buf.dropLast(2).toByteArray().decodeToString().toInt(16)
 }
@@ -434,7 +442,7 @@ fun stopReceiver() {
     picReceiverConnectionStage = 0
 }
 
-suspend fun imageServer(ctx: Context, downloading: (Boolean) -> Unit, downloadProgress: (Float) -> Unit) {
+suspend fun imageServer(ctx: Context) {
     val ss = openReceiverServer(49153)
     while(currentCoroutineContext().isActive) {
         val socket = try { ss.accept() } catch (e: java.io.IOException) { break } //closed by stopReceiver()
@@ -444,63 +452,94 @@ suspend fun imageServer(ctx: Context, downloading: (Boolean) -> Unit, downloadPr
         }
         try {
             socket.soTimeout = 30000
-            handleImageUpload(ctx, socket, downloading)
+            handleImageUpload(ctx, socket)
         } catch (e: Exception) {
             println("Image upload failed: $e")
         } finally {
-            downloading(false)
+            if (LinkState.phase == LinkPhase.Receiving) LinkState.set(LinkPhase.Ready, READY_MESSAGE)
             runCatching { socket.close() }
         }
     }
 }
 
-private fun handleImageUpload(ctx: Context, socket: java.net.Socket, downloading: (Boolean) -> Unit) {
-        downloading(true)
-        val out = socket.getOutputStream()
-        val input = socket.getInputStream()
-        var s = ""
-        while (!s.endsWith("\r\n\r\n")) {
-            val c = input.read()
-            if (c < 0) throw java.io.EOFException("camera closed the connection")
-            s += c.toChar()
-        }
-        println("Processing incoming image: \n$s")
-        out.write(
-            ("HTTP/1.1 100 Continue\r\n" +
-                    "Content-Length: 0\r\n\r\n").toByteArray(Charsets.UTF_8)
-        )
-        out.flush()
+/** A picture the camera announced with CreateObject and is about to upload (name and size if known). */
+private class PendingUpload(val name: String, val size: Long)
+private val pendingUploads = ArrayDeque<PendingUpload>()
 
-        val resolver = ctx.contentResolver;
-        val info = ContentValues();
-        info.put(MediaStore.MediaColumns.DISPLAY_NAME, System.currentTimeMillis().toString());
-        info.put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg");
-        info.put(
-            MediaStore.MediaColumns.RELATIVE_PATH,
-            Environment.DIRECTORY_DCIM + File.separator + "Shutterlink Live Transfer"
-        );
-        val imageUri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, info);
-        val os = resolver.openOutputStream(imageUri!!);
-        if (os != null) {
-            try {
-                var toRead = getContentLengthFromStream(input)
-                while(toRead > 0) {
-                    var dataChunk = input.readNBytes(toRead)
-                    os.write(dataChunk)
-                    input.skip(2) //skips the \r\n at the end of the chunk
-                    toRead = getContentLengthFromStream(input)
-                }
-            } catch (e: Exception) {
-                println("ERROR: $e")
+private fun linkFolder(): String = downloadFolder()
+
+/** True if a picture with this name is already in the link's folder. */
+private fun alreadySaved(ctx: Context, fileName: String): Boolean =
+    ctx.contentResolver.query(
+        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+        arrayOf(MediaStore.MediaColumns._ID),
+        "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND ${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?",
+        arrayOf(fileName, "DCIM/${linkFolder()}/%"),
+        null
+    )?.use { it.moveToFirst() } ?: false
+
+private fun handleImageUpload(ctx: Context, socket: java.net.Socket) {
+    val out = socket.getOutputStream()
+    val input = socket.getInputStream()
+    var s = ""
+    while (!s.endsWith("\r\n\r\n")) {
+        val c = input.read()
+        if (c < 0) throw java.io.EOFException("camera closed the connection")
+        s += c.toChar()
+    }
+    println("Processing incoming image: \n$s")
+    val pending = synchronized(pendingUploads) { pendingUploads.removeFirstOrNull() }
+    val fileName = (pending?.name ?: System.currentTimeMillis().toString()) + ".JPG"
+    val total = pending?.size
+        ?: Regex("(?i)content-length:\\s*(\\d+)").find(s)?.groupValues?.get(1)?.toLongOrNull()
+        ?: -1L
+    LinkState.startReceiving(fileName, total)
+    out.write(
+        ("HTTP/1.1 100 Continue\r\n" +
+                "Content-Length: 0\r\n\r\n").toByteArray(Charsets.UTF_8)
+    )
+    out.flush()
+
+    val resolver = ctx.contentResolver
+    val duplicate = alreadySaved(ctx, fileName)
+    val info = ContentValues()
+    info.put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+    info.put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+    info.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DCIM + File.separator + linkFolder())
+    info.put(MediaStore.MediaColumns.IS_PENDING, 1) //hidden from the gallery until complete
+    val imageUri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, info)
+        ?: throw java.io.IOException("could not create $fileName in the gallery")
+    var received = 0L
+    try {
+        resolver.openOutputStream(imageUri)!!.use { os ->
+            var toRead = getContentLengthFromStream(input)
+            while (toRead > 0) {
+                val dataChunk = input.readNBytes(toRead)
+                os.write(dataChunk)
+                received += dataChunk.size
+                LinkState.progress(received)
+                input.skip(2) //skips the \r\n at the end of the chunk
+                toRead = getContentLengthFromStream(input)
             }
-            os.flush()
-            os.close()
         }
-        out.write(
-            ("HTTP/1.1 200 OK\r\n" +
-                    "Content-Length: 0\r\n\r\n").toByteArray(Charsets.UTF_8)
+    } catch (e: Exception) {
+        println("ERROR receiving $fileName: $e")
+        runCatching { resolver.delete(imageUri, null, null) } //don't leave a half picture behind
+        LinkState.finishReceiving(ReceivedPicture(fileName, null, System.currentTimeMillis(), received, error = e.message ?: e.toString()))
+        throw e
+    }
+    resolver.update(imageUri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+    LinkState.finishReceiving(
+        ReceivedPicture(
+            fileName, imageUri, System.currentTimeMillis(), received,
+            note = if (duplicate) "A picture with this name already existed; saved as a new copy" else null
         )
-        out.flush()
+    )
+    out.write(
+        ("HTTP/1.1 200 OK\r\n" +
+                "Content-Length: 0\r\n\r\n").toByteArray(Charsets.UTF_8)
+    )
+    out.flush()
 }
 
 suspend fun listenForControlRequests(ctx: Context) {
@@ -519,9 +558,8 @@ suspend fun listenForControlRequests(ctx: Context) {
 }
 
 private fun handleControlRequest(socket: java.net.Socket) {
-        if(cameraIPAddress == "") {
-            cameraIPAddress = socket.inetAddress.hostAddress!!
-        }
+        cameraIPAddress = socket.inetAddress.hostAddress!! //the camera contacting us is the authority on its address
+        cameraSubnet = cameraIPAddress.substringBeforeLast('.') + "."
         var request = ""
         var s = "empty"
         val streamReader = BufferedReader(InputStreamReader(socket.getInputStream()))
@@ -593,6 +631,7 @@ private fun handleControlRequest(socket: java.net.Socket) {
                 )
                 writer.flush()
                 picReceiverConnectionStage = 4
+                if (LinkState.phase != LinkPhase.Receiving) LinkState.set(LinkPhase.Ready, READY_MESSAGE)
             } else if (intent == "CreateObject\"") {
                 s = "empty"
                 while(s != "</s:Envelope>") { //this part looks better if you don't look at it....
@@ -602,6 +641,8 @@ private fun handleControlRequest(socket: java.net.Socket) {
                 var imageName = Regex("&lt;dc:title&gt;\\w+&lt;/dc:title&gt;").find(request)!!.value
                 imageName = imageName.substring(16, imageName.length - 17)
                 println(imageName)
+                val announcedSize = Regex("size=(?:&quot;|\")(\\d+)").find(request)?.groupValues?.get(1)?.toLongOrNull() ?: -1L
+                synchronized(pendingUploads) { pendingUploads.addLast(PendingUpload(imageName, announcedSize)) }
 
                 val toSend =
                     "<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n" +
@@ -646,25 +687,24 @@ fun getIPAddress(): Boolean {
     return true
 }
 
-/** Starts the background-link servers and pairs with the camera. Returns false if it could not. */
-suspend fun registerAsReceiver(ctx: Context, progressText:(String) -> Unit, downloading: (Boolean) -> Unit, downloadProgress: (Float) -> Unit): Boolean {
+/**
+ * Starts the background-link servers and pairs with the camera, reporting progress through
+ * [LinkState]. [deviceIPAddress] must already be set. Returns false if it was stopped meanwhile.
+ */
+suspend fun startReceiverSession(ctx: Context): Boolean {
     stopReceiver() //close servers left over from an earlier attempt (Connect pressed twice, rotation)
     val generation = receiverGeneration
+    synchronized(pendingUploads) { pendingUploads.clear() }
     acquireMulticastLock(ctx)
-    progressText("Detecting Device IP Address")
-    if (!getIPAddress()) {
-        progressText("No Wi-Fi connection found. Join the camera's Wi-Fi network first.")
-        return false
-    }
-    progressText("Searching for Camera")
+    LinkState.set(LinkPhase.SearchingCamera, "Searching for camera...")
     GlobalScope.launch { listenForControlRequests(ctx) }
-    GlobalScope.launch { imageServer(ctx, downloading, downloadProgress) }
+    GlobalScope.launch { imageServer(ctx) }
     GlobalScope.launch { ackDiscoveryPackets() }
     while(cameraIPAddress == "") {
-        if (generation != receiverGeneration) return false //the user left the mode meanwhile
+        if (generation != receiverGeneration) return false //stopped or restarted meanwhile
         delay(100)
     }
-    progressText("Attempting to pair, check camera")
+    LinkState.set(LinkPhase.Pairing, "Camera found. Pairing - check the camera.")
     try {
         withContext(Dispatchers.IO) {
             val con = URL("http://$cameraIPAddress:80/cam.cgi?mode=accctrl&type=req_acc&value=0&value2=Shutterlink").openConnection() as HttpURLConnection
@@ -677,7 +717,14 @@ suspend fun registerAsReceiver(ctx: Context, progressText:(String) -> Unit, down
     } catch(e: Exception) {
         println("Failed to send control request: \n$e")
     }
-    return generation == receiverGeneration
+    if (generation != receiverGeneration) return false
+    if (picReceiverConnectionStage < 4) {
+        LinkState.set(LinkPhase.WaitingForCamera, "Paired. On the camera, choose Shutterlink as the destination.")
+    }
+    if (cameraName.isEmpty()) { //the folder for received pictures is named after the camera, if it will tell us
+        withContext(Dispatchers.IO) { readCameraName() }
+    }
+    return true
 }
 
 fun captureImage() {
@@ -762,6 +809,51 @@ private fun headFile(name: String): HttpURLConnection? {
 
 private fun formatBytes(bytes: Long): String =
     if (bytes >= 1_000_000) String.format(java.util.Locale.US, "%.1f MB", bytes / 1_000_000.0) else "${bytes / 1000} kB"
+
+/** Camera and exposure details present in [exif], as label/value rows. */
+internal fun exifDetails(exif: android.media.ExifInterface): List<Pair<String, String>> {
+    val details = ArrayList<Pair<String, String>>()
+    val model = listOfNotNull(
+        exif.getAttribute(android.media.ExifInterface.TAG_MAKE),
+        exif.getAttribute(android.media.ExifInterface.TAG_MODEL)
+    ).joinToString(" ")
+    if (model.isNotBlank()) details.add("Camera" to model)
+    exif.getAttribute("LensModel")?.takeIf { it.isNotBlank() }?.let { details.add("Lens" to it) }
+    val exposure = exif.getAttributeDouble(android.media.ExifInterface.TAG_EXPOSURE_TIME, 0.0)
+    if (exposure > 0) details.add("Exposure" to if (exposure < 1) "1/${Math.round(1 / exposure)} s" else "$exposure s")
+    val aperture = exif.getAttributeDouble(android.media.ExifInterface.TAG_F_NUMBER, 0.0)
+    if (aperture > 0) details.add("Aperture" to String.format(java.util.Locale.US, "f/%.1f", aperture))
+    exif.getAttribute(android.media.ExifInterface.TAG_ISO_SPEED_RATINGS)?.let { details.add("ISO" to it) }
+    val focal = exif.getAttributeDouble(android.media.ExifInterface.TAG_FOCAL_LENGTH, 0.0)
+    if (focal > 0) details.add("Focal length" to String.format(java.util.Locale.US, "%.0f mm", focal))
+    val bias = exif.getAttributeDouble(android.media.ExifInterface.TAG_EXPOSURE_BIAS_VALUE, Double.NaN)
+    if (!bias.isNaN()) details.add("Exposure comp." to String.format(java.util.Locale.US, "%+.1f EV", bias))
+    return details
+}
+
+/** Details of a picture already saved on the phone: sizes, taken time and EXIF. */
+suspend fun loadLocalDetails(ctx: Context, pic: ReceivedPicture): List<Pair<String, String>> = withContext(Dispatchers.IO) {
+    val details = ArrayList<Pair<String, String>>()
+    details.add("File" to pic.name)
+    details.add("Received" to java.text.DateFormat.getDateTimeInstance().format(java.util.Date(pic.time)))
+    details.add("Size" to formatBytes(pic.bytes))
+    val uri = pic.uri ?: return@withContext details
+    try {
+        ctx.contentResolver.openInputStream(uri)?.use { ins ->
+            val exif = android.media.ExifInterface(ins)
+            exif.getAttribute(android.media.ExifInterface.TAG_DATETIME_ORIGINAL)?.let {
+                details.add(2, "Taken" to it.take(10).replace(':', '-') + it.drop(10))
+            }
+            val w = exif.getAttributeInt(android.media.ExifInterface.TAG_IMAGE_WIDTH, 0).takeIf { it > 0 }
+                ?: exif.getAttributeInt(android.media.ExifInterface.TAG_PIXEL_X_DIMENSION, 0)
+            val h = exif.getAttributeInt(android.media.ExifInterface.TAG_IMAGE_LENGTH, 0).takeIf { it > 0 }
+                ?: exif.getAttributeInt(android.media.ExifInterface.TAG_PIXEL_Y_DIMENSION, 0)
+            if (w > 0 && h > 0) details.add("Dimensions" to "$w × $h")
+            details.addAll(exifDetails(exif))
+        }
+    } catch (e: Exception) { println("Unable to read EXIF of ${pic.name}: $e") }
+    details
+}
 
 /**
  * Downloads the small preview of a picture (DS*, or DL* on cameras that use that name) into the
@@ -850,21 +942,7 @@ suspend fun loadPicturePreview(ctx: Context, thumbName: String): PicturePreview 
             ?.let { it.take(10).replace(':', '-') + it.drop(10) }
         taken?.let { details.add(1, "Taken" to it) }
 
-        val model = listOfNotNull(
-            exif.getAttribute(android.media.ExifInterface.TAG_MAKE),
-            exif.getAttribute(android.media.ExifInterface.TAG_MODEL)
-        ).joinToString(" ")
-        if (model.isNotBlank()) details.add("Camera" to model)
-        exif.getAttribute("LensModel")?.takeIf { it.isNotBlank() }?.let { details.add("Lens" to it) }
-        val exposure = exif.getAttributeDouble(android.media.ExifInterface.TAG_EXPOSURE_TIME, 0.0)
-        if (exposure > 0) details.add("Exposure" to if (exposure < 1) "1/${Math.round(1 / exposure)} s" else "$exposure s")
-        val aperture = exif.getAttributeDouble(android.media.ExifInterface.TAG_F_NUMBER, 0.0)
-        if (aperture > 0) details.add("Aperture" to String.format(java.util.Locale.US, "f/%.1f", aperture))
-        exif.getAttribute(android.media.ExifInterface.TAG_ISO_SPEED_RATINGS)?.let { details.add("ISO" to it) }
-        val focal = exif.getAttributeDouble(android.media.ExifInterface.TAG_FOCAL_LENGTH, 0.0)
-        if (focal > 0) details.add("Focal length" to String.format(java.util.Locale.US, "%.0f mm", focal))
-        val bias = exif.getAttributeDouble(android.media.ExifInterface.TAG_EXPOSURE_BIAS_VALUE, Double.NaN)
-        if (!bias.isNaN()) details.add("Exposure comp." to String.format(java.util.Locale.US, "%+.1f EV", bias))
+        details.addAll(exifDetails(exif))
     } catch (e: Exception) {
         println("Unable to read EXIF of $previewName: $e")
         taken?.let { details.add(1, "Taken" to it) }
